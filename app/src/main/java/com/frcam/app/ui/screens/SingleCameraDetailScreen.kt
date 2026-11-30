@@ -1796,7 +1796,9 @@ fun SingleCameraDetailScreen(
                     )
                     Text("Probar clave rápida:", fontSize = 11.sp, color = Color(0xFF94A3B8))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("12345", "123456", "admin", "admin123", "admin12345", "888888").forEach { pwd ->
+                        com.frcam.app.protocol.DefaultCameraCredentials.genericDefaults
+                            .map { it.second }.filter { it.isNotBlank() }.distinct().take(10)
+                            .forEach { pwd ->
                             AssistChip(
                                 onClick = { inputAuthPass = pwd },
                                 label = { Text(pwd, fontSize = 10.sp) }

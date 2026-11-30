@@ -410,28 +410,7 @@ object SmartCameraProber {
     private fun buildCredentialCandidates(
         brand: CameraBrand,
         knownCredentials: List<Pair<String, String>>
-    ): List<Pair<String, String>> {
-        val list = LinkedHashSet<Pair<String, String>>()
-        // 1. Sin credenciales primero (V720, ESP32, streams abiertos)
-        list.add("" to "")
-        // 2. Credenciales ya usadas por el usuario en otras cámaras de la app
-        knownCredentials.forEach { (u, p) ->
-            if (u.isNotBlank() || p.isNotBlank()) list.add(u to p)
-        }
-        // 3. Credenciales por defecto más comunes según marca
-        list.add("admin" to "")
-        list.add("admin" to "admin")
-        list.add("admin" to "123456")
-        list.add("admin" to "12345")
-        if (brand == CameraBrand.EYE4_VSTARCAM) {
-            list.add("admin" to "888888")
-        }
-        if (brand == CameraBrand.ONVIF_GENERIC || brand == CameraBrand.CUSTOM_RTSP) {
-            list.add("root" to "root")
-            list.add("root" to "")
-        }
-        return list.toList()
-    }
+    ): List<Pair<String, String>> = DefaultCameraCredentials.buildCandidates(brand, knownCredentials)
 
     private fun guessOnvifUrl(device: DiscoveredCameraDevice): String? {
         val port = when {
