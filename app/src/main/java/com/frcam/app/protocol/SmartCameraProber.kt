@@ -51,9 +51,14 @@ object SmartCameraProber {
         "C0:56:E3" to MacVendorInfo(CameraBrand.HIKVISION, "Hikvision"),
         "C4:2F:90" to MacVendorInfo(CameraBrand.HIKVISION, "Hikvision"),
         "E0:50:8B" to MacVendorInfo(CameraBrand.HIKVISION, "Hikvision"),
+        "34:9F:A8" to MacVendorInfo(CameraBrand.HIKVISION, "Hikvision"),
+        "8C:E9:B4" to MacVendorInfo(CameraBrand.HIKVISION, "Hikvision"),
+        "48:27:EA" to MacVendorInfo(CameraBrand.HIKVISION, "Hikvision"),
+        "D4:5D:64" to MacVendorInfo(CameraBrand.HIKVISION, "Hikvision"),
         "EC:A9:71" to MacVendorInfo(CameraBrand.EZVIZ, "EZVIZ"),
         "44:47:CC" to MacVendorInfo(CameraBrand.EZVIZ, "EZVIZ"),
         "24:0F:9B" to MacVendorInfo(CameraBrand.EZVIZ, "EZVIZ"),
+        "8C:48:33" to MacVendorInfo(CameraBrand.EZVIZ, "EZVIZ"),
         // Dahua / Amcrest / Imou / Lorex
         "14:A7:8B" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
         "38:AF:29" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
@@ -62,11 +67,16 @@ object SmartCameraProber {
         "90:02:A9" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
         "A0:BD:1D" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
         "B4:4C:3B" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
-        "E0:50:8B" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
         "FC:5F:49" to MacVendorInfo(CameraBrand.DAHUA, "Dahua/Imou"),
+        "3C:9E:C7" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
+        "6C:1C:71" to MacVendorInfo(CameraBrand.DAHUA, "Dahua"),
+        "9C:FC:D9" to MacVendorInfo(CameraBrand.DAHUA, "Dahua/Amcrest"),
+        "3C:A6:F6" to MacVendorInfo(CameraBrand.DAHUA, "Amcrest"),
+        "D4:E4:35" to MacVendorInfo(CameraBrand.DAHUA, "Imou"),
         // Reolink
         "EC:71:DB" to MacVendorInfo(CameraBrand.REOLINK, "Reolink"),
         "9C:8E:CD" to MacVendorInfo(CameraBrand.REOLINK, "Reolink"),
+        "AC:CC:2F" to MacVendorInfo(CameraBrand.REOLINK, "Reolink"),
         // TP-Link / Tapo
         "50:C7:BF" to MacVendorInfo(CameraBrand.TPLINK_TAPO, "TP-Link Tapo"),
         "60:32:B1" to MacVendorInfo(CameraBrand.TPLINK_TAPO, "TP-Link Tapo"),
@@ -74,6 +84,8 @@ object SmartCameraProber {
         "B0:95:75" to MacVendorInfo(CameraBrand.TPLINK_TAPO, "TP-Link Tapo"),
         "C0:06:C3" to MacVendorInfo(CameraBrand.TPLINK_TAPO, "TP-Link Tapo"),
         "E4:FA:C4" to MacVendorInfo(CameraBrand.TPLINK_TAPO, "TP-Link Tapo"),
+        "10:27:F5" to MacVendorInfo(CameraBrand.TPLINK_TAPO, "TP-Link Tapo"),
+        "A8:42:A1" to MacVendorInfo(CameraBrand.TPLINK_TAPO, "TP-Link Tapo"),
         // Axis
         "00:40:8C" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Axis"),
         "AC:CC:8E" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Axis"),
@@ -84,20 +96,46 @@ object SmartCameraProber {
         // VStarcam / Eye4
         "00:12:15" to MacVendorInfo(CameraBrand.EYE4_VSTARCAM, "VStarcam"),
         "48:02:2A" to MacVendorInfo(CameraBrand.EYE4_VSTARCAM, "VStarcam"),
+        // Sricam / Wansview / Zmodo (cámaras chinas genéricas de bajo costo)
+        "00:1E:42" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Sricam"),
+        "BC:DD:C2" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Wansview"),
+        "D0:73:D5" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Zmodo"),
         // Espressif (ESP32-CAM)
         "24:0A:C4" to MacVendorInfo(CameraBrand.ESP32_CAM, "Espressif ESP32"),
         "30:AE:A4" to MacVendorInfo(CameraBrand.ESP32_CAM, "Espressif ESP32"),
         "7C:9E:BD" to MacVendorInfo(CameraBrand.ESP32_CAM, "Espressif ESP32"),
         "A4:CF:12" to MacVendorInfo(CameraBrand.ESP32_CAM, "Espressif ESP32"),
+        "EC:94:CB" to MacVendorInfo(CameraBrand.ESP32_CAM, "Espressif ESP32"),
         // Beken (V720 / A9 / Mini Wi-Fi cams)
         "C8:47:8C" to MacVendorInfo(CameraBrand.V720_NAXCLOW, "Beken V720"),
         "D8:A0:1D" to MacVendorInfo(CameraBrand.V720_NAXCLOW, "Beken V720"),
         // Wyze
         "2C:AA:8E" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Wyze"),
         "7C:78:B2" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Wyze"),
+        "68:57:2D" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Wyze"),
         // Uniview
         "48:EA:63" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Uniview"),
-        "6C:F1:7E" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Uniview")
+        "6C:F1:7E" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Uniview"),
+        // Ubiquiti UniFi Protect
+        "74:83:C2" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Ubiquiti UniFi"),
+        "FC:EC:DA" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Ubiquiti UniFi"),
+        // D-Link
+        "B0:C5:54" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "D-Link"),
+        "C8:D3:A3" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "D-Link"),
+        // Netgear Arlo / Anker eufy
+        "A0:40:A0" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Arlo"),
+        "9C:AD:97" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Eufy"),
+        // Google Nest / Logitech Circle
+        "18:B4:30" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Google Nest"),
+        "88:C2:55" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Logitech Circle"),
+        // Xiaomi / Yi (cámaras MiJia / Yi Home)
+        "78:11:DC" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Xiaomi/Mijia"),
+        "34:CE:00" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Xiaomi/Yi"),
+        // Tuya / Smart Life (módulos Wi-Fi genéricos usados por decenas de marcas de cámaras)
+        "D4:A6:51" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Tuya/Smart Life"),
+        "68:C6:3A" to MacVendorInfo(CameraBrand.ONVIF_GENERIC, "Tuya/Smart Life"),
+        // Realtek (chipset Wi-Fi genérico de muchas cámaras IP sin marca)
+        "00:E0:4C" to MacVendorInfo(CameraBrand.CUSTOM_RTSP, "Realtek (genérico)")
     )
 
     fun identifyBrandByMac(mac: String?): MacVendorInfo? {
