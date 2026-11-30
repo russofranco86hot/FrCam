@@ -171,6 +171,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             .map { it.username.trim() to it.password }
             .distinct()
 
+        // IPs ya agregadas a FrCam: nunca se auto-agregan ni se duplican.
+        val existingHostIps = cameras.value.map { it.host.trim() }.filterTo(mutableSetOf()) { it.isNotBlank() && it != "0.0.0.0" }
+        val autoAddedThisScan = mutableSetOf<String>()
+
         viewModelScope.launch {
             try {
                 val results = NetworkCameraScanner.scanLocalNetwork(
@@ -186,6 +190,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             current.toMutableList().also { it[idx] = device }
                         } else {
                             current + device
+                        }
+
+                        // Zero-touch: una cámara 100% verificada (video/ONVIF/RTSP confirmado con
+                        // credenciales reales) se agrega sola al dashboard, sin que el usuario
+                        // tenga que abrir el diálogo de escaneo y tocar "Agregar".
+                        if (com.frcam.app.data.AppSettings.autoAddVerifiedCameras &&
+                            device.verificationStatus == com.frcam.app.model.DiscoveryVerificationStatus.VERIFIED &&
+                            device.ipAddress !in existingHostIps &&
+                            autoAddedThisScan.add(device.ipAddress)
+                        ) {
+                            val config = buildConfigFromDiscovered(
+                                device = device,
+                                username = device.verifiedUsername.ifBlank { device.detectedBrand.defaultUsername },
+                                password = device.verifiedPassword,
+                                groupName = "Casa"
+                            )
+                            addMultipleCameras(listOf(config))
                         }
                     }
                 )

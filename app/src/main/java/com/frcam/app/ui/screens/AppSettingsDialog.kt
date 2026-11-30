@@ -46,6 +46,9 @@ fun AppSettingsDialog(
     var aiEnabled by remember { mutableStateOf(AppSettings.aiDetectionEnabled) }
     var aiFilterSmart by remember { mutableStateOf(AppSettings.aiFilterOnlySmart) }
 
+    var autoAddVerified by remember { mutableStateOf(AppSettings.autoAddVerifiedCameras) }
+    var autoRescanLaunch by remember { mutableStateOf(AppSettings.autoRescanOnLaunch) }
+
     var telegramEnabled by remember { mutableStateOf(AppSettings.telegramEnabled) }
     var telegramToken by remember { mutableStateOf(AppSettings.telegramBotToken) }
     var telegramChatId by remember { mutableStateOf(AppSettings.telegramChatId) }
@@ -489,6 +492,75 @@ fun AppSettingsDialog(
                             ) {
                                 Text(if (hasNotifAccess) "Revisar" else "Activar Permiso", fontSize = 11.sp)
                             }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // SECCIÓN DESCUBRIMIENTO AUTOMÁTICO DE CÁMARAS (ZERO-TOUCH)
+                Text(
+                    text = "Descubrimiento Automático de Cámaras",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = Color(0xFF38BDF8)
+                )
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = FrColors.card),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Agregar solas las cámaras verificadas",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "Al escanear la red, toda cámara con video/credenciales confirmadas (100% verificada) se agrega directo al panel, sin tocar \"Agregar\". Las que solo requieren clave siguen pidiendo confirmación.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoAddVerified,
+                                onCheckedChange = {
+                                    autoAddVerified = it
+                                    AppSettings.updateAutoAddVerifiedCameras(it)
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = Color(0xFF334155))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Reescanear la red al abrir la app",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = "Busca cámaras nuevas en el Wi-Fi apenas abres FrCam, sin tener que entrar manualmente al buscador.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoRescanLaunch,
+                                onCheckedChange = {
+                                    autoRescanLaunch = it
+                                    AppSettings.updateAutoRescanOnLaunch(it)
+                                }
+                            )
                         }
                     }
                 }

@@ -127,6 +127,17 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Zero-Touch: reescanea la red Wi-Fi apenas se abre la app para detectar
+                // cámaras nuevas o movidas de IP sin que el usuario tenga que abrir el buscador.
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.delay(1500L)
+                    if (AppSettings.autoRescanOnLaunch &&
+                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        viewModel.startLanDiscovery()
+                    }
+                }
+
                 val cameras by viewModel.cameras.collectAsState()
 
                 LaunchedEffect(cameras, AppSettings.backgroundSurveillanceEnabled) {

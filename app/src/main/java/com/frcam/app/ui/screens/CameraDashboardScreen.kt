@@ -517,7 +517,9 @@ fun CameraDashboardScreen(
                     )
                     Text("Probar clave rÃ¡pida:", fontSize = 11.sp, color = Color(0xFF94A3B8))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("12345", "123456", "admin", "admin123").forEach { pwd ->
+                        com.frcam.app.protocol.DefaultCameraCredentials.genericDefaults
+                            .map { it.second }.filter { it.isNotBlank() }.distinct().take(8)
+                            .forEach { pwd ->
                             OutlinedButton(
                                 onClick = { groupAuthPass = pwd },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),

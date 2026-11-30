@@ -116,6 +116,12 @@ object AppSettings {
     var surveillanceEndMinutes by mutableIntStateOf(7 * 60)
         private set
 
+    // Descubrimiento Automático de Cámaras (Zero-Touch)
+    var autoAddVerifiedCameras by mutableStateOf(true)
+        private set
+    var autoRescanOnLaunch by mutableStateOf(true)
+        private set
+
     fun init(context: Context) {
         if (::prefs.isInitialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -139,6 +145,19 @@ object AppSettings {
         surveillanceScheduleEnabled = prefs.getBoolean("surv_schedule_enabled", false)
         surveillanceStartMinutes = prefs.getInt("surv_schedule_start", 22 * 60)
         surveillanceEndMinutes = prefs.getInt("surv_schedule_end", 7 * 60)
+
+        autoAddVerifiedCameras = prefs.getBoolean("auto_add_verified_cameras", true)
+        autoRescanOnLaunch = prefs.getBoolean("auto_rescan_on_launch", true)
+    }
+
+    fun updateAutoAddVerifiedCameras(value: Boolean) {
+        autoAddVerifiedCameras = value
+        prefs.edit().putBoolean("auto_add_verified_cameras", value).apply()
+    }
+
+    fun updateAutoRescanOnLaunch(value: Boolean) {
+        autoRescanOnLaunch = value
+        prefs.edit().putBoolean("auto_rescan_on_launch", value).apply()
     }
 
     fun updateTelegramSettings(enabled: Boolean, botToken: String, chatId: String) {
