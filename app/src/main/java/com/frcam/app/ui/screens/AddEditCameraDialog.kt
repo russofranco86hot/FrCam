@@ -1541,6 +1541,27 @@ fun LanDiscoveryDialog(
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
+                                                if (dev.verificationStatus == com.frcam.app.model.DiscoveryVerificationStatus.VERIFIED) {
+                                                    val userLabel = dev.verifiedUsername.ifBlank { "(sin usuario)" }
+                                                    val passLabel = dev.verifiedPassword.ifBlank { "(sin clave)" }
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Key,
+                                                            contentDescription = null,
+                                                            tint = Color(0xFF10B981),
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text(
+                                                            text = "Usuario: $userLabel  •  Clave: $passLabel",
+                                                            fontSize = 10.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = Color(0xFF34D399),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                         if (isAdded) {
