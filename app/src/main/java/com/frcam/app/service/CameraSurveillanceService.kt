@@ -28,6 +28,7 @@ import com.frcam.app.media.LiveMp4VideoRecorder
 import com.frcam.app.model.CameraBrand
 import com.frcam.app.model.CameraConfig
 import com.frcam.app.protocol.NetworkCameraScanner
+import com.frcam.app.protocol.RingCloudClient
 import com.frcam.app.protocol.V380NativeProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -122,12 +123,21 @@ class CameraSurveillanceService : Service() {
     override fun onCreate() {
         super.onCreate()
         Log.d(TAG, "Iniciando CameraSurveillanceService en modo ahorro de energía...")
+        AppSettings.init(applicationContext)
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Iniciando vigilancia de cámaras..."))
 
         serviceScope.launch {
             try {
-                CameraRepository(applicationContext).camerasFlow.collect { list ->
+                val repo = CameraRepository(applicationContext)
+                launch {
+                    repo.ringRefreshTokenFlow.collect { token ->
+                        if (token.isNotBlank()) {
+                            RingCloudClient.setSavedRefreshToken(token)
+                        }
+                    }
+                }
+                repo.camerasFlow.collect { list ->
                     cachedCameras = list
                 }
             } catch (_: Exception) {}
@@ -168,16 +178,27 @@ class CameraSurveillanceService : Service() {
         }
     }
 
+    private fun isDeviceCharging(): Boolean {
+        return try {
+            val intent = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val status = intent?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+            status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun startMonitoringLoop() {
         serviceScope.launch {
             val repository = CameraRepository(applicationContext)
-            val semaphore = Semaphore(4)
+            val semaphore = Semaphore(2)
             // Esperar carga inicial de cámaras antes de decidir auto-stop
             if (cachedCameras.isEmpty()) {
                 cachedCameras = try { repository.camerasFlow.first() } catch (_: Exception) { emptyList() }
             }
             while (isActive) {
-                var nextDelayMs = 3500L
+                var nextDelayMs = (AppSettings.backgroundPollIntervalSec.coerceIn(10, 120) * 1000L)
                 try {
                     val allCameras = cachedCameras
                     val monitoredCameras = if (AppSettings.backgroundSurveillanceEnabled) {
@@ -195,7 +216,13 @@ class CameraSurveillanceService : Service() {
 
                     if (!AppSettings.backgroundSurveillanceEnabled || monitoredCameras.isEmpty()) {
                         updateNotification("Grabación programada en espera (${scheduledCameras.size} cámara(s))")
-                        delay(15_000L)
+                        delay(30_000L)
+                        continue
+                    }
+
+                    if (AppSettings.surveillanceOnlyWhenCharging && !isDeviceCharging()) {
+                        updateNotification("En pausa para ahorrar batería (esperando cargador)")
+                        delay(60_000L)
                         continue
                     }
 
@@ -207,11 +234,11 @@ class CameraSurveillanceService : Service() {
 
                     val activeRecCount = scheduledRecorders.size
                     val recSuffix = if (activeRecCount > 0) " • Grabando $activeRecCount en horario" else ""
-                    updateNotification("Protegiendo ${monitoredCameras.size} cámara(s)$recSuffix")
+                    updateNotification("Protegiendo ${monitoredCameras.size} cámara(s) (cada ${AppSettings.backgroundPollIntervalSec}s)$recSuffix")
 
                     val allInForeground = monitoredCameras.all { CameraMediaEngine.isCameraActiveInForeground(it.id) }
                     if (allInForeground) {
-                        nextDelayMs = 10_000L
+                        nextDelayMs = 20_000L
                     } else {
                         coroutineScope {
                             monitoredCameras.map { camera ->
@@ -250,6 +277,43 @@ class CameraSurveillanceService : Service() {
         val lastAlert = lastTriggerTimes[camera.id] ?: 0L
         if (now - lastAlert < 15_000L) return
 
+        // Para cámaras Ring Cloud: consultar SOLO el JSON liviano de eventos nativos de Ring
+        // (nunca descargar ni decodificar fotos en cada ciclo cuando no hubo movimiento -> ~0% CPU).
+        if (camera.isRingCloudNative()) {
+            val doorbotId = camera.deviceId.trim().filter(Char::isDigit).toLongOrNull() ?: 0L
+            if (doorbotId > 0L) {
+                val newDingId = RingCloudClient.pollNewRingMotionEvent(doorbotId)
+                if (newDingId != null) {
+                    lastTriggerTimes[camera.id] = now
+                    Log.i(TAG, "¡EVENTO DE MOVIMIENTO RING DETECTADO en ${camera.name} (ding=$newDingId)!")
+                    withShortWakeLock(15_000L) {
+                        RingCloudClient.triggerSnapshotUpdate(doorbotId)
+                        val snap = RingCloudClient.fetchDeviceSnapshot(doorbotId)
+                            ?.copy(Bitmap.Config.ARGB_8888, false)
+                        if (snap != null) {
+                            try {
+                                val aiResult = if (AppSettings.aiDetectionEnabled) {
+                                    CameraAiDetector.analyzeFrame(snap)
+                                } else null
+                                CameraMediaEngine.notifyMotionDetected(
+                                    context = applicationContext,
+                                    cameraId = camera.id,
+                                    cameraName = camera.name,
+                                    motionPercent = 25.0f,
+                                    rawBitmap = snap,
+                                    burstFrames = listOf(snap),
+                                    aiDetection = aiResult
+                                )
+                            } finally {
+                                if (!snap.isRecycled) runCatching { snap.recycle() }
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         val sampleBitmap = fetchCameraSampleFrame(camera)
         if (sampleBitmap == null) {
             val fails = (cameraConsecutiveFails[camera.id] ?: 0) + 1
@@ -266,11 +330,11 @@ class CameraSurveillanceService : Service() {
         cameraFailBackoffUntilMs.remove(camera.id)
 
         val detector = motionDetectors.getOrPut(camera.id) {
-            FrameMotionDetector(cooldownMs = 15_000L)
+            FrameMotionDetector(cooldownMs = 15_000L, initialWarmupFrames = 1)
         }
 
         val lastSample = lastSampleTimes[camera.id] ?: 0L
-        if (lastSample > 0L && now - lastSample > 12_000L) {
+        if (lastSample > 0L && now - lastSample > 60_000L) {
             detector.reset()
             pendingMotionHits.remove(camera.id)
         }
@@ -291,10 +355,12 @@ class CameraSurveillanceService : Service() {
             return
         }
 
-        // Confirmación de 2 cuadros consecutivos dentro de 10s para evitar falsas alarmas por I-frames o brillo inicial
+        // Si el movimiento es fuerte y claro (>= 1.6x umbral), disparar de inmediato;
+        // si es leve, confirmar en 2 cuadros consecutivos dentro de 12s para evitar falsas alarmas.
+        val isStrongMotion = result.percent >= AppSettings.motionSensitivity.minAreaPercent * 1.6f
         val prev = pendingMotionHits[camera.id]
-        val hitCount = if (prev != null && now - prev.second <= 10_000L) prev.first + 1 else 1
-        if (hitCount < 2) {
+        val hitCount = if (prev != null && now - prev.second <= 12_000L) prev.first + 1 else 1
+        if (!isStrongMotion && hitCount < 2) {
             pendingMotionHits[camera.id] = hitCount to now
             sampleBitmap.recycle()
             return
@@ -317,19 +383,26 @@ class CameraSurveillanceService : Service() {
                 }
             }
 
-            val aiResult = if (AppSettings.aiDetectionEnabled) {
-                CameraAiDetector.analyzeFrame(sampleBitmap)
-            } else null
+            try {
+                // Reutilizar el análisis IA ya ejecutado sobre la región de movimiento (evita doble inferencia)
+                val aiResult = result.aiResult
 
-            CameraMediaEngine.notifyMotionDetected(
-                context = applicationContext,
-                cameraId = camera.id,
-                cameraName = camera.name,
-                motionPercent = result.percent,
-                rawBitmap = sampleBitmap,
-                burstFrames = burst,
-                aiDetection = aiResult
-            )
+                CameraMediaEngine.notifyMotionDetected(
+                    context = applicationContext,
+                    cameraId = camera.id,
+                    cameraName = camera.name,
+                    motionPercent = result.percent,
+                    rawBitmap = sampleBitmap,
+                    burstFrames = burst,
+                    aiDetection = aiResult
+                )
+            } finally {
+                burst.forEach { bmp ->
+                    try {
+                        if (!bmp.isRecycled) bmp.recycle()
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 
@@ -428,6 +501,22 @@ class CameraSurveillanceService : Service() {
      * Extrae un fotograma JPEG instantáneo de la cámara vía protocolo nativo (V380) o HTTP snapshot.
      */
     private suspend fun fetchCameraSampleFrame(camera: CameraConfig): Bitmap? = withContext(Dispatchers.IO) {
+        // Para cámaras Ring Cloud, obtener captura actualizada desde la nube de Ring
+        if (camera.isRingCloudNative()) {
+            val doorbotId = camera.deviceId.trim().filter(Char::isDigit).toLongOrNull() ?: 0L
+            if (doorbotId > 0L) {
+                try {
+                    RingCloudClient.triggerSnapshotUpdate(doorbotId)
+                    val frame = RingCloudClient.fetchDeviceSnapshot(doorbotId)
+                    if (frame != null && !frame.isRecycled) {
+                        return@withContext frame.copy(Bitmap.Config.ARGB_8888, false)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return@withContext null
+        }
+
         // Para cámaras V380, conectar vía socket nativo al túnel y extraer el primer I-Frame H.264/H.265
         if (camera.isV380NativeProtocol()) {
             val v380Frame = try {

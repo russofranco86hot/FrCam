@@ -23,25 +23,25 @@ enum class MotionSensitivity(
     LOW(
         id = "low",
         title = "Baja (Anti-hojas y viento)",
-        description = "Filtra hojas, ramas, lluvia y sombras. Requiere que un objeto denso (persona, vehículo o perro) ocupe al menos un 10% del encuadre.",
-        minAreaPercent = 10.0f,
-        pixelDelta = 32,
-        clusterRatioMin = 0.22f
+        description = "Filtra hojas, ramas, lluvia y sombras. Requiere que un objeto denso (persona, vehículo o perro) ocupe al menos un 6% del encuadre.",
+        minAreaPercent = 6.0f,
+        pixelDelta = 28,
+        clusterRatioMin = 0.20f
     ),
     MEDIUM(
         id = "medium",
         title = "Media (Equilibrada)",
-        description = "Recomendada para patios y entradas. Filtra oscilaciones leves pero alerta eficazmente ante personas y mascotas.",
-        minAreaPercent = 6.0f,
-        pixelDelta = 26,
-        clusterRatioMin = 0.15f
+        description = "Recomendada para patios y entradas. Filtra oscilaciones leves pero alerta eficazmente ante personas y vehículos.",
+        minAreaPercent = 2.8f,
+        pixelDelta = 20,
+        clusterRatioMin = 0.14f
     ),
     HIGH(
         id = "high",
         title = "Alta (Sensible)",
         description = "Máxima sensibilidad ante cualquier cambio leve. Recomendada para interiores cerrados.",
-        minAreaPercent = 3.0f,
-        pixelDelta = 20,
+        minAreaPercent = 1.2f,
+        pixelDelta = 15,
         clusterRatioMin = 0.08f
     );
 
@@ -101,7 +101,13 @@ object AppSettings {
         private set
 
     // Vigilancia en Segundo Plano (con la app cerrada)
-    var backgroundSurveillanceEnabled by mutableStateOf(true)
+    var backgroundSurveillanceEnabled by mutableStateOf(false)
+        private set
+    var nativePushBridgeEnabled by mutableStateOf(false)
+        private set
+    var backgroundPollIntervalSec by mutableIntStateOf(20)
+        private set
+    var surveillanceOnlyWhenCharging by mutableStateOf(false)
         private set
     var surveillanceScheduleEnabled by mutableStateOf(false)
         private set
@@ -127,6 +133,9 @@ object AppSettings {
         telegramChatId = prefs.getString("telegram_chat_id", "").orEmpty()
 
         backgroundSurveillanceEnabled = prefs.getBoolean("bg_surveillance_enabled", true)
+        nativePushBridgeEnabled = prefs.getBoolean("native_push_bridge_enabled", false)
+        backgroundPollIntervalSec = prefs.getInt("bg_poll_interval_sec", 20).coerceIn(10, 120)
+        surveillanceOnlyWhenCharging = prefs.getBoolean("surv_only_when_charging", false)
         surveillanceScheduleEnabled = prefs.getBoolean("surv_schedule_enabled", false)
         surveillanceStartMinutes = prefs.getInt("surv_schedule_start", 22 * 60)
         surveillanceEndMinutes = prefs.getInt("surv_schedule_end", 7 * 60)
@@ -152,6 +161,21 @@ object AppSettings {
     fun updateBackgroundSurveillance(enabled: Boolean) {
         backgroundSurveillanceEnabled = enabled
         prefs.edit().putBoolean("bg_surveillance_enabled", enabled).apply()
+    }
+
+    fun updateNativePushBridge(enabled: Boolean) {
+        nativePushBridgeEnabled = enabled
+        prefs.edit().putBoolean("native_push_bridge_enabled", enabled).apply()
+    }
+
+    fun updateBackgroundPollIntervalSec(seconds: Int) {
+        backgroundPollIntervalSec = seconds.coerceIn(10, 120)
+        prefs.edit().putInt("bg_poll_interval_sec", backgroundPollIntervalSec).apply()
+    }
+
+    fun updateSurveillanceOnlyWhenCharging(onlyCharging: Boolean) {
+        surveillanceOnlyWhenCharging = onlyCharging
+        prefs.edit().putBoolean("surv_only_when_charging", onlyCharging).apply()
     }
 
     fun updateSurveillanceSchedule(enabled: Boolean, startMinutes: Int, endMinutes: Int) {

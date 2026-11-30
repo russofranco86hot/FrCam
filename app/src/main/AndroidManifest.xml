@@ -74,6 +74,16 @@
             android:foregroundServiceType="connectedDevice"
             android:exported="false" />
 
+        <service
+            android:name="com.frcam.app.service.CameraNotificationBridgeService"
+            android:label="FrCam Puente de Alertas (0% Batería)"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name="com.frcam.app.receiver.MotionActionReceiver"
             android:exported="false">

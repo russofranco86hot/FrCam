@@ -28,6 +28,7 @@ import com.frcam.app.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -77,6 +79,49 @@ object CameraMediaEngine {
 
     private val lastNotifiedByCameraMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val activeForegroundCameras = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val telegramScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Limpia automáticamente GIFs antiguos y archivos MP4 temporales huérfanos en cacheDir
+     * para evitar acumulación de caché y cierres forzados del sistema.
+     */
+    fun cleanupOldCacheFiles(context: Context, maxGifFiles: Int = 12) {
+        try {
+            val gifDir = File(context.cacheDir, "motion_gifs")
+            if (gifDir.exists() && gifDir.isDirectory) {
+                val gifs = gifDir.listFiles { f -> f.isFile && f.name.endsWith(".gif", ignoreCase = true) }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?: emptyList()
+                if (gifs.size > maxGifFiles) {
+                    gifs.drop(maxGifFiles).forEach { runCatching { it.delete() } }
+                }
+            }
+            val now = System.currentTimeMillis()
+            val orphanMp4s = context.cacheDir.listFiles { f ->
+                f.isFile && f.name.startsWith("FrCam_") && f.name.endsWith(".mp4", ignoreCase = true)
+            } ?: emptyArray()
+            for (mp4 in orphanMp4s) {
+                if (now - mp4.lastModified() > 30L * 60_000L) {
+                    runCatching { mp4.delete() }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scaleDownSafe(source: Bitmap, maxWidth: Int, config: Bitmap.Config = Bitmap.Config.RGB_565): Bitmap {
+        if (source.isRecycled) return source
+        val targetW = source.width.coerceAtMost(maxWidth).coerceAtLeast(1)
+        val targetH = ((targetW.toLong() * source.height) / source.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+        return if (scaled.config != config) {
+            val converted = scaled.copy(config, false)
+            if (scaled !== source && !scaled.isRecycled) scaled.recycle()
+            converted ?: scaled
+        } else {
+            scaled
+        }
+    }
 
     fun markCameraActiveInForeground(cameraId: String) {
         activeForegroundCameras[cameraId] = System.currentTimeMillis()
@@ -172,6 +217,11 @@ object CameraMediaEngine {
         burstFrames: List<Bitmap> = emptyList(),
         aiDetection: AiDetection? = null
     ) {
+        AppSettings.init(context)
+        if (com.frcam.app.service.CameraSurveillanceService.isSnoozed(cameraId)) {
+            return
+        }
+
         val nowMs = System.currentTimeMillis()
         val prevMs = lastNotifiedByCameraMs[cameraId] ?: 0L
         if (nowMs - prevMs < 12_000L) {
@@ -183,32 +233,48 @@ object CameraMediaEngine {
 
         val stampedBitmap = stampBitmapWithOverlay(rawBitmap, cameraName)
         val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-        val timeStr = sdf.format(Date())
+        val sdfFull = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault())
+        val timeStr = sdf.format(Date(nowMs))
+        val fullTimeStr = sdfFull.format(Date(nowMs))
 
-        val framesForGif = if (burstFrames.isNotEmpty()) {
-            burstFrames.map { stampBitmapWithOverlay(it, cameraName) }
+        val rawFrames = if (burstFrames.isNotEmpty()) {
+            burstFrames.filter { !it.isRecycled }
         } else {
-            listOf(stampedBitmap, stampedBitmap, stampedBitmap)
+            listOf(rawBitmap)
         }
+        val framesForGif = rawFrames.map { stampBitmapWithOverlay(it, cameraName) }
 
         val gifFile = createMotionGif(context, cameraId, framesForGif)
+
+        // Comprimir JPEG para Telegram inmediatamente antes de liberar los bitmaps grandes
+        val telegramJpegBytes = try {
+            val baos = ByteArrayOutputStream()
+            stampedBitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+            baos.toByteArray()
+        } catch (_: Exception) {
+            null
+        }
+
+        // Guardar solo miniaturas compactas en el historial en RAM (evita OutOfMemoryError tras varias alertas)
+        val historyThumb = scaleDownSafe(stampedBitmap, 360, Bitmap.Config.RGB_565)
+        val historyAnimThumbs = pickEvenly(framesForGif, 6).map { scaleDownSafe(it, 240, Bitmap.Config.RGB_565) }
 
         val hasSmartAi = aiDetection != null && aiDetection.category != AiCategory.GENERAL
         val aiBadge = if (hasSmartAi && aiDetection != null) aiDetection.displayBadge else null
 
         val event = MotionEventRecord(
-            id = "${cameraId}_${System.currentTimeMillis()}",
+            id = "${cameraId}_$nowMs",
             cameraId = cameraId,
             cameraName = cameraName,
-            timestampMs = System.currentTimeMillis(),
+            timestampMs = nowMs,
             formattedTime = timeStr,
             motionScorePercent = motionPercent,
-            snapshot = stampedBitmap,
+            snapshot = historyThumb,
             gifFile = gifFile,
-            animationFrames = framesForGif,
+            animationFrames = historyAnimThumbs,
             aiLabel = aiBadge
         )
-        _motionEvents.value = (listOf(event) + _motionEvents.value).take(30)
+        _motionEvents.value = (listOf(event) + _motionEvents.value).take(12)
 
         val canPostNotification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -246,17 +312,16 @@ object CameraMediaEngine {
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle(notifTitle)
             .setContentText(notifText)
-            .setLargeIcon(stampedBitmap)
+            .setLargeIcon(historyThumb)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        // Vista expandida ANIMADA: ViewFlipper con los cuadros del movimiento (Android no anima GIF en BigPicture)
+        // Vista expandida ANIMADA: ViewFlipper con miniaturas RGB_565 (mantiene el Parcel bajo el límite Binder de 1 MB)
         var expandedAnimated = false
         try {
-            val picks = pickEvenly(framesForGif, 6)
-            if (picks.isNotEmpty()) {
+            if (historyAnimThumbs.isNotEmpty()) {
                 val big = android.widget.RemoteViews(context.packageName, com.frcam.app.R.layout.notification_motion_big)
                 val expandedTitle = if (hasSmartAi && aiDetection != null) {
                     "$cameraName • ${aiDetection.emoji} ${aiDetection.label} (${"%.0f".format(aiDetection.confidence * 100)}%) • $timeStr"
@@ -269,10 +334,7 @@ object CameraMediaEngine {
                     com.frcam.app.R.id.motion_f3, com.frcam.app.R.id.motion_f4, com.frcam.app.R.id.motion_f5
                 )
                 for (i in ids.indices) {
-                    val src = picks[i % picks.size]
-                    val w = 400
-                    val h = (w * src.height / src.width.toFloat()).toInt().coerceAtLeast(1)
-                    big.setImageViewBitmap(ids[i], Bitmap.createScaledBitmap(src, w, h, true))
+                    big.setImageViewBitmap(ids[i], historyAnimThumbs[i % historyAnimThumbs.size])
                 }
                 builder.setStyle(NotificationCompat.DecoratedCustomViewStyle())
                 builder.setCustomBigContentView(big)
@@ -283,7 +345,7 @@ object CameraMediaEngine {
         if (!expandedAnimated) {
             builder.setStyle(
                 NotificationCompat.BigPictureStyle()
-                    .bigPicture(stampedBitmap)
+                    .bigPicture(historyThumb)
                     .bigLargeIcon(null as Bitmap?)
                     .setSummaryText("$cameraName • $timeStr")
             )
@@ -303,7 +365,6 @@ object CameraMediaEngine {
 
         val targetUri = contentUri ?: savedGifUri
         if (targetUri != null) {
-            // Grant explicit URI read permission to Samsung Gallery and Google Photos packages
             if (contentUri != null) {
                 val packagesToGrant = listOf(
                     "com.sec.android.gallery3d",
@@ -368,30 +429,60 @@ object CameraMediaEngine {
         )
 
         if (canPostNotification) {
-            NotificationManagerCompat.from(context)
-                .notify(notifId, builder.build())
+            try {
+                NotificationManagerCompat.from(context).notify(notifId, builder.build())
+            } catch (e: Exception) {
+                Log.w("CameraMediaEngine", "Fallback a notificación estándar: ${e.message}")
+                try {
+                    builder.setCustomBigContentView(null)
+                    builder.setStyle(
+                        NotificationCompat.BigPictureStyle()
+                            .bigPicture(historyThumb)
+                            .bigLargeIcon(null as Bitmap?)
+                            .setSummaryText("$cameraName • $timeStr")
+                    )
+                    NotificationManagerCompat.from(context).notify(notifId, builder.build())
+                } catch (_: Exception) {}
+            }
         } else {
-            android.util.Log.w("CameraMediaEngine", "Permiso POST_NOTIFICATIONS no concedido. Se omitió la notificación local de estado.")
+            Log.w("CameraMediaEngine", "Permiso POST_NOTIFICATIONS no concedido. Se omitió la notificación local de estado.")
+        }
+
+        // Liberar los bitmaps temporales a resolución completa inmediatamente
+        if (stampedBitmap !== rawBitmap && !stampedBitmap.isRecycled) {
+            stampedBitmap.recycle()
+        }
+        framesForGif.forEach { f ->
+            if (f !== rawBitmap && !f.isRecycled) {
+                runCatching { f.recycle() }
+            }
         }
 
         // Respaldo Automático a Telegram si está configurado (SIEMPRE se ejecuta sin importar notificaciones locales)
         if (AppSettings.telegramEnabled && AppSettings.telegramBotToken.isNotBlank() && AppSettings.telegramChatId.isNotBlank()) {
-            CoroutineScope(Dispatchers.IO).launch {
-                android.util.Log.i("CameraMediaEngine", "Enviando alerta de movimiento y GIF animado a Telegram...")
-                val res = com.frcam.app.backup.TelegramBackupEngine.sendMotionAlert(
+            val appCtx = context.applicationContext
+            telegramScope.launch {
+                Log.i("CameraMediaEngine", "Enviando alerta de movimiento y GIF animado a Telegram...")
+                val res = TelegramBackupEngine.sendMotionAlert(
                     botToken = AppSettings.telegramBotToken,
                     chatId = AppSettings.telegramChatId,
                     cameraName = cameraName,
                     gifFile = gifFile,
-                    snapshot = stampedBitmap,
+                    snapshot = null,
                     aiLabel = aiBadge,
-                    timestampStr = timeStr
+                    timestampStr = fullTimeStr,
+                    motionPercent = motionPercent,
+                    snapshotJpegBytes = telegramJpegBytes
                 )
                 res.fold(
-                    onSuccess = { android.util.Log.i("CameraMediaEngine", "✅ Alerta enviada a Telegram con éxito ($cameraName)") },
-                    onFailure = { android.util.Log.e("CameraMediaEngine", "❌ Error enviando alerta a Telegram: ${it.message}", it) }
+                    onSuccess = { Log.i("CameraMediaEngine", "✅ Alerta enviada a Telegram con éxito ($cameraName)") },
+                    onFailure = { Log.e("CameraMediaEngine", "❌ Error enviando alerta a Telegram: ${it.message}", it) }
                 )
+                cleanupOldCacheFiles(appCtx)
             }
+        } else {
+            val appCtx = context.applicationContext
+            telegramScope.launch { cleanupOldCacheFiles(appCtx) }
         }
 
         // Aviso en la muñeca al reloj Wear OS
@@ -549,10 +640,11 @@ object CameraMediaEngine {
 class FrameMotionDetector(
     private val gridW: Int = 64,
     private val gridH: Int = 36,
-    private val cooldownMs: Long = 10_000L
+    private val cooldownMs: Long = 10_000L,
+    private val initialWarmupFrames: Int = 2
 ) {
     private var previousLuma: IntArray? = null
-    private var warmupFramesRemaining = 3
+    private var warmupFramesRemaining = initialWarmupFrames
     private var lastTriggerTimeMs = 0L
     private val rollingFrames = mutableListOf<Bitmap>()
 
@@ -580,6 +672,7 @@ class FrameMotionDetector(
             val scaled = Bitmap.createScaledBitmap(frameBitmap, gridW, gridH, false)
             val pixels = IntArray(gridW * gridH)
             scaled.getPixels(pixels, 0, gridW, 0, 0, gridW, gridH)
+            if (scaled !== frameBitmap && !scaled.isRecycled) scaled.recycle()
 
             val currentLuma = IntArray(gridW * gridH)
             for (i in pixels.indices) {
@@ -642,15 +735,31 @@ class FrameMotionDetector(
             val meetsThreshold = percent >= sensitivity.minAreaPercent && isClustered
 
             if (meetsThreshold && (now - lastTriggerTimeMs) >= cooldownMs) {
-                // Análisis IA inteligente si está habilitado
-                val aiResult = if (AppSettings.aiDetectionEnabled) {
-                    CameraAiDetector.analyzeFrame(frameBitmap)
+                // Calcular la región exacta del fotograma donde ocurrió el movimiento para que la IA
+                // analice el objeto que se movió y no objetos estáticos del fondo.
+                val motionRect = if (maxX >= minX && maxY >= minY) {
+                    val scaleX = frameBitmap.width.toFloat() / gridW.toFloat()
+                    val scaleY = frameBitmap.height.toFloat() / gridH.toFloat()
+                    Rect(
+                        (minX * scaleX).toInt().coerceIn(0, frameBitmap.width - 1),
+                        (minY * scaleY).toInt().coerceIn(0, frameBitmap.height - 1),
+                        ((maxX + 1) * scaleX).toInt().coerceIn(1, frameBitmap.width),
+                        ((maxY + 1) * scaleY).toInt().coerceIn(1, frameBitmap.height)
+                    )
                 } else null
 
-                // Filtro estricto IA: si el usuario configuró "Filtrar solo con IA", ignorar
-                // movimientos que no sean Persona, Mascota o Vehículo (o si la IA detectó solo vegetación)
+                // Análisis IA inteligente si está habilitado
+                val aiResult = if (AppSettings.aiDetectionEnabled) {
+                    CameraAiDetector.analyzeFrame(frameBitmap, motionRect)
+                } else null
+
+                // Filtro estricto IA: si el usuario configuró "Filtrar solo con IA", silenciar vegetación/hojas
+                // o movimientos pequeños no clasificados, pero nunca bloquear movimiento fuerte y evidente.
                 val shouldSuppress = if (AppSettings.aiDetectionEnabled && AppSettings.aiFilterOnlySmart) {
-                    aiResult == null || !aiResult.isSmartTarget || aiResult.category == AiCategory.NATURE
+                    val isNature = aiResult?.category == AiCategory.NATURE
+                    val isSmart = aiResult != null && aiResult.isSmartTarget
+                    val isVeryStrongMotion = percent >= (sensitivity.minAreaPercent * 2.5f)
+                    isNature || (!isSmart && !isVeryStrongMotion)
                 } else false
 
                 if (!shouldSuppress) {
@@ -688,7 +797,7 @@ class FrameMotionDetector(
 
     fun reset() {
         previousLuma = null
-        warmupFramesRemaining = 3
+        warmupFramesRemaining = initialWarmupFrames
         rollingFrames.forEach { if (!it.isRecycled) it.recycle() }
         rollingFrames.clear()
     }
@@ -708,9 +817,13 @@ class LiveMp4VideoRecorder(
     private val bitRate: Int = 1_200_000
 ) {
     private var encoder: MediaCodec? = null
+    private var audioEncoder: MediaCodec? = null
     private var inputSurface: Surface? = null
     private var muxer: MediaMuxer? = null
+    private val muxerLock = Any()
     private var trackIndex = -1
+    private var audioTrackIndex = -1
+    private var expectAudioTrack = false
     private var muxerStarted = false
     private var tempFile: File? = null
     private var recordJob: Job? = null
@@ -723,7 +836,10 @@ class LiveMp4VideoRecorder(
         scope: CoroutineScope,
         frameProvider: () -> Bitmap?,
         onElapsedSeconds: (Int) -> Unit,
-        asyncFrameProvider: (suspend () -> Bitmap?)? = null
+        asyncFrameProvider: (suspend () -> Bitmap?)? = null,
+        audioPcmProvider: (() -> ShortArray?)? = null,
+        audioSampleRate: Int = 8000,
+        recycleFrames: Boolean = false
     ): Boolean {
         if (isRecording) return false
         return try {
@@ -744,12 +860,33 @@ class LiveMp4VideoRecorder(
             val surface = codec.createInputSurface()
             codec.start()
 
+            var aCodec: MediaCodec? = null
+            if (audioPcmProvider != null) {
+                try {
+                    val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, audioSampleRate, 1).apply {
+                        setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                        setInteger(MediaFormat.KEY_BIT_RATE, 32_000)
+                        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                    }
+                    aCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                    aCodec.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    aCodec.start()
+                } catch (e: Exception) {
+                    Log.w("LiveMp4VideoRecorder", "No se pudo iniciar codificador AAC, grabando solo video: ${e.message}")
+                    runCatching { aCodec?.release() }
+                    aCodec = null
+                }
+            }
+
             val mediaMuxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
 
             encoder = codec
+            audioEncoder = aCodec
             inputSurface = surface
             muxer = mediaMuxer
             trackIndex = -1
+            audioTrackIndex = -1
+            expectAudioTrack = aCodec != null
             muxerStarted = false
             isRecording = true
 
@@ -758,7 +895,11 @@ class LiveMp4VideoRecorder(
                 val paint = Paint(Paint.FILTER_BITMAP_FLAG)
                 val frameIntervalMs = 1000L / fps
                 val startMs = System.currentTimeMillis()
-                val bufferInfo = MediaCodec.BufferInfo()
+                val videoBufferInfo = MediaCodec.BufferInfo()
+                val audioBufferInfo = MediaCodec.BufferInfo()
+                var totalAudioSamples = 0L
+                val silencePerFrame = ShortArray((audioSampleRate / fps).coerceAtLeast(160))
+                var lastReportedSec = -1
 
                 while (isActive && isRecording) {
                     val loopStart = System.currentTimeMillis()
@@ -776,13 +917,37 @@ class LiveMp4VideoRecorder(
                             canvas.drawBitmap(bmp, null, destRect, paint)
                             surface.unlockCanvasAndPost(canvas)
                         } catch (_: Exception) {
+                        } finally {
+                            if ((recycleFrames || asyncFrameProvider != null) && !bmp.isRecycled) {
+                                runCatching { bmp.recycle() }
+                            }
                         }
                     }
 
-                    drainEncoder(codec, mediaMuxer, bufferInfo, endOfStream = false)
+                    if (aCodec != null && audioPcmProvider != null) {
+                        var fedAnyAudio = false
+                        while (true) {
+                            val pcm = audioPcmProvider() ?: break
+                            if (pcm.isNotEmpty()) {
+                                totalAudioSamples = feedAudioPcm(aCodec, pcm, totalAudioSamples, audioSampleRate)
+                                fedAnyAudio = true
+                            }
+                        }
+                        if (!fedAnyAudio) {
+                            totalAudioSamples = feedAudioPcm(aCodec, silencePerFrame, totalAudioSamples, audioSampleRate)
+                        }
+                        drainAudioEncoder(aCodec, mediaMuxer, audioBufferInfo, endOfStream = false)
+                    }
+
+                    drainEncoder(codec, mediaMuxer, videoBufferInfo, endOfStream = false)
 
                     val elapsedSec = ((System.currentTimeMillis() - startMs) / 1000L).toInt()
-                    onElapsedSeconds(elapsedSec)
+                    if (elapsedSec != lastReportedSec) {
+                        lastReportedSec = elapsedSec
+                        withContext(Dispatchers.Main) {
+                            onElapsedSeconds(elapsedSec)
+                        }
+                    }
 
                     val spent = System.currentTimeMillis() - loopStart
                     val wait = (frameIntervalMs - spent).coerceAtLeast(10L)
@@ -793,6 +958,46 @@ class LiveMp4VideoRecorder(
         } catch (_: Exception) {
             isRecording = false
             false
+        }
+    }
+
+    private fun feedAudioPcm(
+        aCodec: MediaCodec,
+        pcm: ShortArray,
+        currentSamples: Long,
+        sampleRate: Int
+    ): Long {
+        var samplesSent = currentSamples
+        val byteLen = pcm.size * 2
+        val raw = ByteArray(byteLen)
+        for (i in pcm.indices) {
+            val s = pcm[i].toInt()
+            raw[i * 2] = (s and 0xFF).toByte()
+            raw[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+        var offset = 0
+        while (offset < raw.size) {
+            val inIdx = try { aCodec.dequeueInputBuffer(5_000L) } catch (_: Exception) { -1 }
+            if (inIdx < 0) break
+            val inBuf = aCodec.getInputBuffer(inIdx) ?: break
+            inBuf.clear()
+            val toWrite = minOf(raw.size - offset, inBuf.capacity())
+            inBuf.put(raw, offset, toWrite)
+            val ptsUs = samplesSent * 1_000_000L / sampleRate
+            aCodec.queueInputBuffer(inIdx, 0, toWrite, ptsUs, 0)
+            samplesSent += (toWrite / 2)
+            offset += toWrite
+        }
+        return samplesSent
+    }
+
+    private fun tryStartMuxerLocked(mediaMuxer: MediaMuxer) {
+        if (muxerStarted) return
+        val videoReady = trackIndex >= 0
+        val audioReady = !expectAudioTrack || audioTrackIndex >= 0
+        if (videoReady && audioReady) {
+            mediaMuxer.start()
+            muxerStarted = true
         }
     }
 
@@ -810,8 +1015,17 @@ class LiveMp4VideoRecorder(
         }
 
         val codec = encoder
+        val aCodec = audioEncoder
         val mediaMuxer = muxer
         val file = tempFile
+
+        try {
+            if (aCodec != null && mediaMuxer != null) {
+                val audioInfo = MediaCodec.BufferInfo()
+                drainAudioEncoder(aCodec, mediaMuxer, audioInfo, endOfStream = true)
+            }
+        } catch (_: Exception) {
+        }
 
         try {
             if (codec != null && mediaMuxer != null) {
@@ -827,6 +1041,11 @@ class LiveMp4VideoRecorder(
         } catch (_: Exception) {
         }
         try {
+            aCodec?.stop()
+            aCodec?.release()
+        } catch (_: Exception) {
+        }
+        try {
             inputSurface?.release()
         } catch (_: Exception) {
         }
@@ -839,10 +1058,12 @@ class LiveMp4VideoRecorder(
         }
 
         encoder = null
+        audioEncoder = null
         inputSurface = null
         muxer = null
 
         if (file == null || !file.exists() || file.length() < 512L) {
+            runCatching { file?.delete() }
             return@withContext Result.failure(Exception("El video grabado es demasiado corto o no recibió fotogramas"))
         }
 
@@ -905,6 +1126,55 @@ class LiveMp4VideoRecorder(
         }
     }
 
+    private fun drainAudioEncoder(
+        aCodec: MediaCodec,
+        mediaMuxer: MediaMuxer,
+        bufferInfo: MediaCodec.BufferInfo,
+        endOfStream: Boolean
+    ) {
+        if (endOfStream) {
+            try {
+                val inIdx = aCodec.dequeueInputBuffer(10_000L)
+                if (inIdx >= 0) {
+                    aCodec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        var loops = 0
+        while (loops < 30) {
+            loops++
+            val outIndex = try { aCodec.dequeueOutputBuffer(bufferInfo, 5_000L) } catch (_: Exception) { break }
+            if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                if (!endOfStream) break
+            } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                synchronized(muxerLock) {
+                    if (audioTrackIndex < 0) {
+                        audioTrackIndex = mediaMuxer.addTrack(aCodec.outputFormat)
+                        tryStartMuxerLocked(mediaMuxer)
+                    }
+                }
+            } else if (outIndex >= 0) {
+                val encodedData = aCodec.getOutputBuffer(outIndex)
+                if (encodedData != null && bufferInfo.size > 0 && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    synchronized(muxerLock) {
+                        if (muxerStarted && audioTrackIndex >= 0) {
+                            encodedData.position(bufferInfo.offset)
+                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                            mediaMuxer.writeSampleData(audioTrackIndex, encodedData, bufferInfo)
+                        }
+                    }
+                }
+                aCodec.releaseOutputBuffer(outIndex, false)
+                if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+    }
+
     private fun drainEncoder(
         codec: MediaCodec,
         mediaMuxer: MediaMuxer,
@@ -924,18 +1194,21 @@ class LiveMp4VideoRecorder(
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 if (!endOfStream) break
             } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                if (!muxerStarted) {
-                    trackIndex = mediaMuxer.addTrack(codec.outputFormat)
-                    mediaMuxer.start()
-                    muxerStarted = true
+                synchronized(muxerLock) {
+                    if (trackIndex < 0) {
+                        trackIndex = mediaMuxer.addTrack(codec.outputFormat)
+                        tryStartMuxerLocked(mediaMuxer)
+                    }
                 }
             } else if (outIndex >= 0) {
                 val encodedData = codec.getOutputBuffer(outIndex)
-                if (encodedData != null && bufferInfo.size > 0 && muxerStarted) {
-                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
-                        encodedData.position(bufferInfo.offset)
-                        encodedData.limit(bufferInfo.offset + bufferInfo.size)
-                        mediaMuxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                if (encodedData != null && bufferInfo.size > 0 && (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    synchronized(muxerLock) {
+                        if (muxerStarted && trackIndex >= 0) {
+                            encodedData.position(bufferInfo.offset)
+                            encodedData.limit(bufferInfo.offset + bufferInfo.size)
+                            mediaMuxer.writeSampleData(trackIndex, encodedData, bufferInfo)
+                        }
                     }
                 }
                 codec.releaseOutputBuffer(outIndex, false)

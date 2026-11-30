@@ -43,12 +43,33 @@ object G711Utils {
         (if ((a and 0x80) != 0) t else -t).toShort()
     }
 
+    // ITU-T G.711 µ-law decompression table (8-bit µ-law -> 16-bit linear PCM)
+    private val uLawToPcmTable = ShortArray(256) { i ->
+        val u = i.inv() and 0xFF
+        val sign = u and 0x80
+        val exponent = (u shr 4) and 0x07
+        val mantissa = u and 0x0F
+        var sample = ((mantissa shl 3) + 0x84) shl exponent
+        sample -= 0x84
+        (if (sign != 0) -sample else sample).toShort()
+    }
+
     fun decodeAlawToPcm(alawBytes: ByteArray, offset: Int = 0, length: Int = alawBytes.size - offset): ShortArray {
         val count = min(length, alawBytes.size - offset).coerceAtLeast(0)
         val pcm = ShortArray(count)
         for (i in 0 until count) {
             val unsigned = alawBytes[offset + i].toInt() and 0xFF
             pcm[i] = aLawToPcmTable[unsigned]
+        }
+        return pcm
+    }
+
+    fun decodeUlawToPcm(ulawBytes: ByteArray, offset: Int = 0, length: Int = ulawBytes.size - offset): ShortArray {
+        val count = min(length, ulawBytes.size - offset).coerceAtLeast(0)
+        val pcm = ShortArray(count)
+        for (i in 0 until count) {
+            val unsigned = ulawBytes[offset + i].toInt() and 0xFF
+            pcm[i] = uLawToPcmTable[unsigned]
         }
         return pcm
     }
@@ -244,23 +265,81 @@ class HttpTalkSession private constructor(
 }
 
 /**
+ * Decodificador IMA-ADPCM (4-bit) usado por cámaras V380 / Macrovideo / Hisilicon (8 kHz mono).
+ */
+class ImaAdpcmDecoder {
+    var predictor: Int = 0
+    var stepIndex: Int = 0
+
+    fun reset(initPredictor: Int = 0, initStepIndex: Int = 0) {
+        predictor = initPredictor.coerceIn(-32768, 32767)
+        stepIndex = initStepIndex.coerceIn(0, 88)
+    }
+
+    private fun decodeNibble(code: Int): Short {
+        val step = STEP_TABLE[stepIndex]
+        var diff = step shr 3
+        if ((code and 4) != 0) diff += step
+        if ((code and 2) != 0) diff += step shr 1
+        if ((code and 1) != 0) diff += step shr 2
+        predictor = if ((code and 8) != 0) predictor - diff else predictor + diff
+        if (predictor > 32767) predictor = 32767
+        else if (predictor < -32768) predictor = -32768
+        stepIndex = (stepIndex + INDEX_TABLE[code and 0x0F]).coerceIn(0, 88)
+        return predictor.toShort()
+    }
+
+    fun decode(data: ByteArray, offset: Int, length: Int, lowNibbleFirst: Boolean): ShortArray {
+        val count = min(length, data.size - offset).coerceAtLeast(0)
+        val out = ShortArray(count * 2)
+        var outIdx = 0
+        for (i in 0 until count) {
+            val b = data[offset + i].toInt() and 0xFF
+            val first = if (lowNibbleFirst) (b and 0x0F) else ((b ushr 4) and 0x0F)
+            val second = if (lowNibbleFirst) ((b ushr 4) and 0x0F) else (b and 0x0F)
+            out[outIdx++] = decodeNibble(first)
+            out[outIdx++] = decodeNibble(second)
+        }
+        return out
+    }
+
+    companion object {
+        private val INDEX_TABLE = intArrayOf(
+            -1, -1, -1, -1, 2, 4, 6, 8,
+            -1, -1, -1, -1, 2, 4, 6, 8
+        )
+        private val STEP_TABLE = intArrayOf(
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+            34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+            157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544,
+            598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+            2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+            6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+            18500, 20350, 22385, 24623, 27086, 29794, 32767
+        )
+    }
+}
+
+/**
  * Real-time audio player for playing the live microphone sound from the camera
- * (e.g. V380 Pro 0x16/0x1A G.711A/PCM audio stream) through the Android phone speaker.
+ * (V380 Pro 0x1A G.711 A-law PCMA 8kHz mono, legacy V380 0x16 IMA-ADPCM 8kHz mono, or raw PCM).
  */
 class CameraAudioPlayer(private val sampleRate: Int = 8000) {
 
     private var audioTrack: AudioTrack? = null
     private var isPlaying = false
+    @Volatile
     private var isMuted = true
+    private val imaDecoder = ImaAdpcmDecoder()
 
     init {
         try {
-            // Buffer de ~1 s: con escritura no bloqueante un buffer mínimo descartaba casi todo el audio recibido.
+            // Buffer de ~2 s para absorber jitter de red sin descartar paquetes de audio
             val minBuf = AudioTrack.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(sampleRate * 2)
+            ).coerceAtLeast(sampleRate * 4)
 
             audioTrack = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -283,12 +362,17 @@ class CameraAudioPlayer(private val sampleRate: Int = 8000) {
         }
     }
 
+    fun resetDecoderState() {
+        imaDecoder.reset()
+    }
+
     fun setMuted(muted: Boolean) {
         isMuted = muted
         try {
             if (muted) {
                 if (isPlaying) {
                     audioTrack?.pause()
+                    audioTrack?.flush()
                     isPlaying = false
                 }
             } else {
@@ -296,6 +380,41 @@ class CameraAudioPlayer(private val sampleRate: Int = 8000) {
                     audioTrack?.play()
                     isPlaying = true
                 }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Reproduce un paquete de audio ya extraído y descifrado de V380:
+     * - packetType == 0x1A: G.711 A-law (PCMA 8000 Hz mono), usado por V380 Pro modernas.
+     * - packetType == 0x16: IMA-ADPCM (8000 Hz mono), usado por V380 legacy.
+     * Si [onDecodedPcm] está presente, entrega el PCM decodificado incluso estando silenciado
+     * para poder grabar clips MP4 con audio hacia Telegram o Galería.
+     */
+    fun playV380AudioFrame(
+        audioBytes: ByteArray,
+        packetType: Byte,
+        onDecodedPcm: ((ShortArray) -> Unit)? = null
+    ) {
+        if (audioBytes.isEmpty()) return
+        if (isMuted && onDecodedPcm == null) return
+        try {
+            val pcm: ShortArray = when (packetType) {
+                0x1A.toByte() -> G711Utils.decodeAlawToPcm(audioBytes, 0, audioBytes.size)
+                0x16.toByte() -> imaDecoder.decode(audioBytes, 0, audioBytes.size, lowNibbleFirst = true)
+                else -> G711Utils.decodeAlawToPcm(audioBytes, 0, audioBytes.size)
+            }
+
+            if (pcm.isEmpty()) return
+            onDecodedPcm?.invoke(pcm)
+
+            if (!isMuted && audioTrack != null) {
+                if (!isPlaying && audioTrack?.state == AudioTrack.STATE_INITIALIZED) {
+                    audioTrack?.play()
+                    isPlaying = true
+                }
+                audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
             }
         } catch (_: Exception) {
         }
@@ -310,18 +429,19 @@ class CameraAudioPlayer(private val sampleRate: Int = 8000) {
             }
 
             val pcm: ShortArray = if (isAlaw) {
-                // If the packet has a small 4 or 8 byte header, skip it
-                val offset = if (audioBytes.size > 16 && (audioBytes[0].toInt() == 0 || audioBytes[1].toInt() == 0)) 4 else 0
-                G711Utils.decodeAlawToPcm(audioBytes, offset = offset)
+                G711Utils.decodeAlawToPcm(audioBytes, 0, audioBytes.size)
             } else {
                 val samples = ShortArray(audioBytes.size / 2)
                 for (i in samples.indices) {
-                    samples[i] = ((audioBytes[i * 2].toInt() and 0xFF) or (audioBytes[i * 2 + 1].toInt() shl 8)).toShort()
+                    samples[i] = ((audioBytes[i * 2].toInt() and 0xFF) or
+                        (audioBytes[i * 2 + 1].toInt() shl 8)).toShort()
                 }
                 samples
             }
 
-            audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            if (pcm.isNotEmpty()) {
+                audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            }
         } catch (_: Exception) {
         }
     }

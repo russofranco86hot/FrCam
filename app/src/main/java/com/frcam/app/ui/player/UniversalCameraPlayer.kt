@@ -131,6 +131,53 @@ enum class StreamState {
 class CameraFrameCaptureHandle {
     internal var textureViewRef: TextureView? = null
     internal var latestBitmapRef: Bitmap? = null
+    @Volatile
+    var recordAudioActive: Boolean = false
+    private val liveAudioPcmQueue = java.util.concurrent.ConcurrentLinkedQueue<ShortArray>()
+
+    fun offerAudioPcm(pcm: ShortArray) {
+        if (!recordAudioActive || pcm.isEmpty()) return
+        liveAudioPcmQueue.add(pcm)
+        while (liveAudioPcmQueue.size > 80) {
+            liveAudioPcmQueue.poll()
+        }
+    }
+
+    fun pollAudioPcm(): ShortArray? = liveAudioPcmQueue.poll()
+
+    fun clearAudioBuffer() {
+        liveAudioPcmQueue.clear()
+    }
+
+    /**
+     * Devuelve siempre un Bitmap propio (recién creado o copia) que el llamador puede reciclar
+     * de forma segura tras dibujarlo (ej. en LiveMp4VideoRecorder, evitando fugas de 500+ MB).
+     */
+    fun captureOwnedBitmap(targetWidth: Int = 0, targetHeight: Int = 0): Bitmap? {
+        val tv = textureViewRef
+        if (tv != null && tv.isAvailable) {
+            try {
+                val bmp = if (targetWidth > 0 && targetHeight > 0) {
+                    tv.getBitmap(targetWidth, targetHeight)
+                } else {
+                    tv.bitmap
+                }
+                if (bmp != null) return bmp
+            } catch (_: Exception) {
+            }
+        }
+        val latest = latestBitmapRef ?: return null
+        if (latest.isRecycled) return null
+        return try {
+            if (targetWidth > 0 && targetHeight > 0) {
+                Bitmap.createScaledBitmap(latest, targetWidth, targetHeight, true)
+            } else {
+                latest.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun captureCurrentBitmap(targetWidth: Int = 0, targetHeight: Int = 0): Bitmap? {
         val tv = textureViewRef
@@ -299,53 +346,76 @@ fun UniversalCameraPlayer(
         }
         while (isActive) {
             delay(500L)
+            val sharedRef = internalHandle.latestBitmapRef
             val frame = internalHandle.captureCurrentBitmap(640, 360)
+            val ownsFrame = frame != null && frame !== sharedRef
             if (frame != null && !frame.isRecycled) {
-                val motionResult = withContext(Dispatchers.Default) {
-                    motionDetector.inspectFrame(
-                        context = context,
-                        cameraId = camera.id,
-                        cameraName = camera.name,
-                        frameBitmap = frame,
-                        notify = false,
-                        sensitivity = AppSettings.motionSensitivity
-                    )
-                }
-                if (motionResult.isTriggered) {
-                    lastMotionBannerTimeMs = System.currentTimeMillis()
-                    lastMotionAtMs = lastMotionBannerTimeMs
-                    motionActiveBanner = true
+                try {
+                    val motionResult = withContext(Dispatchers.Default) {
+                        motionDetector.inspectFrame(
+                            context = context,
+                            cameraId = camera.id,
+                            cameraName = camera.name,
+                            frameBitmap = frame,
+                            notify = false,
+                            sensitivity = AppSettings.motionSensitivity
+                        )
+                    }
+                    if (motionResult.isTriggered) {
+                        lastMotionBannerTimeMs = System.currentTimeMillis()
+                        lastMotionAtMs = lastMotionBannerTimeMs
+                        motionActiveBanner = true
 
-                    if (camera.motionDetectionEnabled) {
-                        val triggerFrame = frame.copy(Bitmap.Config.ARGB_8888, false)
-                        val preFrames = motionResult.validPreFrames
-                        val aiResult = motionResult.aiResult
-                        val pct = motionResult.percent
+                        if (camera.motionDetectionEnabled) {
+                            val triggerFrame = frame.copy(Bitmap.Config.ARGB_8888, false)
+                            val preFrames = motionResult.validPreFrames
+                            val aiResult = motionResult.aiResult
+                            val pct = motionResult.percent
 
-                        launch(Dispatchers.Default) {
-                            val burstList = mutableListOf<Bitmap>()
-                            burstList.addAll(preFrames)
-                            burstList.add(triggerFrame)
+                            launch(Dispatchers.Default) {
+                                val burstList = mutableListOf<Bitmap>()
+                                burstList.addAll(preFrames)
+                                burstList.add(triggerFrame)
 
-                            // Capturar 5 cuadros posteriores espaciados 220ms para capturar el movimiento real fluido
-                            for (step in 1..5) {
-                                delay(220L)
-                                val postFrame = internalHandle.captureCurrentBitmap(640, 360)
-                                if (postFrame != null && !postFrame.isRecycled && !CameraMediaEngine.isBlackOrEmptyFrame(postFrame)) {
-                                    burstList.add(postFrame.copy(Bitmap.Config.ARGB_8888, false))
+                                // Capturar 5 cuadros posteriores espaciados 220ms para capturar el movimiento real fluido
+                                for (step in 1..5) {
+                                    delay(220L)
+                                    val curShared = internalHandle.latestBitmapRef
+                                    val postFrame = internalHandle.captureCurrentBitmap(640, 360)
+                                    val ownsPost = postFrame != null && postFrame !== curShared
+                                    if (postFrame != null && !postFrame.isRecycled) {
+                                        if (!CameraMediaEngine.isBlackOrEmptyFrame(postFrame)) {
+                                            burstList.add(postFrame.copy(Bitmap.Config.ARGB_8888, false))
+                                        }
+                                        if (ownsPost && !postFrame.isRecycled) postFrame.recycle()
+                                    }
+                                }
+
+                                try {
+                                    CameraMediaEngine.notifyMotionDetected(
+                                        context = context,
+                                        cameraId = camera.id,
+                                        cameraName = camera.name,
+                                        motionPercent = pct,
+                                        rawBitmap = triggerFrame,
+                                        burstFrames = burstList,
+                                        aiDetection = aiResult
+                                    )
+                                } finally {
+                                    burstList.forEach { bmp ->
+                                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                                    }
                                 }
                             }
-
-                            CameraMediaEngine.notifyMotionDetected(
-                                context = context,
-                                cameraId = camera.id,
-                                cameraName = camera.name,
-                                motionPercent = pct,
-                                rawBitmap = triggerFrame,
-                                burstFrames = burstList,
-                                aiDetection = aiResult
-                            )
+                        } else {
+                            motionResult.validPreFrames.forEach { bmp ->
+                                runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                            }
                         }
+                    }
+                } finally {
+                    if (ownsFrame && !frame.isRecycled) {
+                        runCatching { frame.recycle() }
                     }
                 }
             }
@@ -664,6 +734,28 @@ private fun RingCloudStreamSurface(
         captureHandle.latestBitmapRef = rf
     }
 
+    // Reenviar audio PCM 8kHz de Ring al grabador cuando el usuario graba clip con audio para Telegram
+    LaunchedEffect(camera.id, camera.deviceId) {
+        val doorbotId = camera.deviceId.trim().filter(Char::isDigit).toLongOrNull() ?: 0L
+        if (doorbotId <= 0L) return@LaunchedEffect
+        while (isActive) {
+            if (captureHandle.recordAudioActive) {
+                val bytes = RingCloudClient.pollAudioChunk(doorbotId)
+                if (bytes != null && bytes.size >= 2) {
+                    val samples = ShortArray(bytes.size / 2)
+                    for (i in samples.indices) {
+                        samples[i] = ((bytes[i * 2].toInt() and 0xFF) or (bytes[i * 2 + 1].toInt() shl 8)).toShort()
+                    }
+                    captureHandle.offerAudioPcm(samples)
+                } else {
+                    delay(20L)
+                }
+            } else {
+                delay(150L)
+            }
+        }
+    }
+
     LaunchedEffect(camera.id, camera.deviceId, retryKey) {
         val doorbotId = camera.deviceId.trim().filter(Char::isDigit).toLongOrNull() ?: 0L
         if (doorbotId <= 0L) {
@@ -905,6 +997,7 @@ private fun V380HardwareStreamSurface(
         val surface = activeSurface ?: return@LaunchedEffect
         if (!surface.isValid) return@LaunchedEffect
 
+        audioPlayer.resetDecoderState()
         streamState = StreamState.CONNECTING
         statusDetail = "Conectando túnel V380..."
 
@@ -982,9 +1075,11 @@ private fun V380HardwareStreamSurface(
                     }
                 },
                 onAudioPacket = { audioBytes, packetType ->
-                    // El estado mudo se aplica dentro de CameraAudioPlayer (setMuted) y se actualiza en vivo;
-                    // antes se capturaba el valor inicial de isMuted y el audio nunca se activaba.
-                    audioPlayer.playAudioFrame(audioBytes, isAlaw = (packetType == 0x16.toByte() || packetType == 0x1A.toByte()))
+                    // 0x1A = V380 Pro PCMA (G.711 A-law descifrado AES-ECB); 0x16 = V380 legacy IMA-ADPCM
+                    val pcmTap: ((ShortArray) -> Unit)? = if (captureHandle.recordAudioActive) {
+                        { pcm -> captureHandle.offerAudioPcm(pcm) }
+                    } else null
+                    audioPlayer.playV380AudioFrame(audioBytes, packetType, onDecodedPcm = pcmTap)
                 },
                 onError = { errMsg ->
                     streamState = StreamState.ERROR

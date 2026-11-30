@@ -91,6 +91,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         AppSettings.init(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            CameraMediaEngine.cleanupOldCacheFiles(applicationContext)
+        }
 
         handleNotificationIntent(intent)
 

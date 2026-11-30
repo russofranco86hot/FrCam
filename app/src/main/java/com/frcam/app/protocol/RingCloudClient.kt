@@ -501,6 +501,81 @@ object RingCloudClient {
         }
     }
 
+    private val lastSeenRingDingIds = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+
+    /**
+     * Consulta los eventos activos/recientes de movimiento o timbre en Ring Cloud para [doorbotId].
+     * Devuelve el ID del nuevo evento si ocurrió un movimiento nuevo desde la última consulta, o null.
+     */
+    suspend fun pollNewRingMotionEvent(doorbotId: Long): Long? = withContext(Dispatchers.IO) {
+        val accessToken = ensureValidAccessToken() ?: return@withContext null
+        try {
+            // 1. Revisar dings activos en tiempo real (movimiento o timbre ocurriendo ahora)
+            val dingsUrl = "https://api.ring.com/clients_api/dings/active"
+            val conn = (URL(dingsUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                requestMethod = "GET"
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("User-Agent", "android:com.ringapp")
+            }
+            if (conn.responseCode in 200..299) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val arr = org.json.JSONArray(body)
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val dbId = item.optLong("doorbot_id", 0L)
+                    if (dbId == doorbotId) {
+                        val dingId = item.optLong("id", 0L)
+                        val prevId = lastSeenRingDingIds[doorbotId] ?: 0L
+                        if (dingId > 0L && dingId != prevId) {
+                            lastSeenRingDingIds[doorbotId] = dingId
+                            return@withContext dingId
+                        }
+                    }
+                }
+            } else {
+                conn.disconnect()
+            }
+
+            // 2. Revisar último evento en el historial del dispositivo (últimos 45 segundos)
+            val histUrl = "https://api.ring.com/clients_api/doorbots/$doorbotId/history?limit=1"
+            val hConn = (URL(histUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                requestMethod = "GET"
+                setRequestProperty("Authorization", "Bearer $accessToken")
+                setRequestProperty("User-Agent", "android:com.ringapp")
+            }
+            if (hConn.responseCode in 200..299) {
+                val hBody = hConn.inputStream.bufferedReader().use { it.readText() }
+                hConn.disconnect()
+                val arr = org.json.JSONArray(hBody)
+                if (arr.length() > 0) {
+                    val item = arr.optJSONObject(0)
+                    val dingId = item?.optLong("id", 0L) ?: 0L
+                    val kind = item?.optString("kind", "").orEmpty()
+                    if (dingId > 0L && (kind.equals("motion", true) || kind.equals("ding", true))) {
+                        val prevId = lastSeenRingDingIds[doorbotId]
+                        if (prevId == null) {
+                            // Primera consulta: memorizar el último evento histórico sin disparar alerta vieja
+                            lastSeenRingDingIds[doorbotId] = dingId
+                        } else if (dingId != prevId) {
+                            lastSeenRingDingIds[doorbotId] = dingId
+                            return@withContext dingId
+                        }
+                    }
+                }
+            } else {
+                hConn.disconnect()
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun fetchDeviceSnapshot(doorbotId: Long): Bitmap? {
         return fetchDeviceSnapshotWithMeta(doorbotId)?.bitmap
     }

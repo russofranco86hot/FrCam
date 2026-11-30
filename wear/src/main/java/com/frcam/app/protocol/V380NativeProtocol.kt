@@ -909,6 +909,10 @@ object V380NativeProtocol {
                 val header12 = ByteArray(12)
                 var payloadBuf = ByteArray(65536)
                 val frameOut = ByteArrayOutputStream(131072)
+                val audioOut = ByteArrayOutputStream(8192)
+                var audioTotal = 0
+                var nextAudioFrag = 0
+                var assemblingAudio = false
                 var frameTotal = 0
                 var nextFragment = 0
                 var frameStartType: Byte = 0
@@ -933,9 +937,40 @@ object V380NativeProtocol {
                     }
                     if (readExact(input, payloadBuf, 0, payLen) < payLen) break
 
-                    // Handle incoming live audio stream packets (type 0x16 or 0x1A)
+                    // Handle incoming live audio stream packets (type 0x1A = modern V380 PCMA, 0x16 = legacy V380 IMA-ADPCM)
                     if (type == 0x16.toByte() || type == 0x1A.toByte()) {
-                        onAudioPacket?.invoke(payloadBuf.copyOf(payLen), type)
+                        val fullAudio: ByteArray? = if (totalFrame == 1) {
+                            payloadBuf.copyOf(payLen)
+                        } else {
+                            if (curFrame == 0 || !assemblingAudio || totalFrame != audioTotal || curFrame != nextAudioFrag) {
+                                audioOut.reset()
+                                audioTotal = totalFrame
+                                nextAudioFrag = 0
+                                assemblingAudio = true
+                            }
+                            audioOut.write(payloadBuf, 0, payLen)
+                            nextAudioFrag = curFrame + 1
+                            if (curFrame == totalFrame - 1) {
+                                val assembled = audioOut.toByteArray()
+                                audioOut.reset()
+                                assemblingAudio = false
+                                assembled
+                            } else {
+                                null
+                            }
+                        }
+
+                        if (fullAudio != null && fullAudio.size > 16) {
+                            val extractedAudio = extractAudioPayload(
+                                fullAudio = fullAudio,
+                                packetType = type,
+                                needDecrypt = needDecrypt,
+                                aesKey = aesKey
+                            )
+                            if (extractedAudio.isNotEmpty()) {
+                                onAudioPacket?.invoke(extractedAudio, type)
+                            }
+                        }
                         continue
                     }
                     if (type == 0x5B.toByte()) {
@@ -983,6 +1018,35 @@ object V380NativeProtocol {
         } finally {
             unregisterActiveStream(cameraId)
         }
+    }
+
+    private fun extractAudioPayload(
+        fullAudio: ByteArray,
+        packetType: Byte,
+        needDecrypt: Boolean,
+        aesKey: ByteArray
+    ): ByteArray {
+        if (fullAudio.size <= 16) return ByteArray(0)
+        val payload = fullAudio.copyOfRange(16, fullAudio.size)
+        if (needDecrypt && payload.size >= 16) {
+            try {
+                decryptAudioFrame(payload, payload.size, aesKey)
+            } catch (_: Exception) {
+            }
+        }
+        if (packetType == 0x16.toByte() && payload.size > 4) {
+            return payload.copyOfRange(4, payload.size)
+        }
+        return payload
+    }
+
+    private fun decryptAudioFrame(data: ByteArray, length: Int, aesKey: ByteArray) {
+        val alignedSize = (length / 16) * 16
+        if (alignedSize <= 0) return
+        val cipher = Cipher.getInstance("AES/ECB/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"))
+        val dec = cipher.doFinal(data, 0, alignedSize)
+        System.arraycopy(dec, 0, data, 0, alignedSize)
     }
 
     private fun tryExtractVideoPayload(

@@ -1,0 +1,313 @@
+package com.frcam.app.service
+
+import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.Log
+import com.frcam.app.backup.TelegramBackupEngine
+import com.frcam.app.data.AppSettings
+import com.frcam.app.data.CameraRepository
+import com.frcam.app.model.CameraBrand
+import com.frcam.app.model.CameraConfig
+import com.frcam.app.protocol.RingCloudClient
+import com.frcam.app.protocol.V380NativeProtocol
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Modo Puente Nativo (0% batería en segundo plano):
+ * Escucha las notificaciones push nativas enviadas por las apps oficiales de las cámaras
+ * (V380 Pro, Ring, EZVIZ, Tapo, etc. — disparadas por el propio sensor hardware de la cámara vía FCM)
+ * y las reenvía instantáneamente a Telegram junto con una captura fresca o la imagen adjunta.
+ *
+ * No mantiene ningún bucle ni decodificador activo en segundo plano, evitando alertas de
+ * consumo anómalo de batería en Samsung One UI.
+ */
+class CameraNotificationBridgeService : NotificationListenerService() {
+
+    companion object {
+        private const val TAG = "FrCamNotifBridge"
+        private val lastForwardedMs = ConcurrentHashMap<String, Long>()
+
+        fun isNotificationAccessGranted(context: Context): Boolean {
+            return try {
+                val enabled = Settings.Secure.getString(
+                    context.contentResolver,
+                    "enabled_notification_listeners"
+                ).orEmpty()
+                val flat = ComponentName(context, CameraNotificationBridgeService::class.java).flattenToString()
+                enabled.contains(flat, ignoreCase = true) ||
+                    enabled.contains(context.packageName, ignoreCase = true)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun openNotificationAccessSettings(context: Context) {
+            try {
+                val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun detectSourceBrand(pkg: String): Pair<String, CameraBrand?>? {
+            val p = pkg.lowercase(Locale.ROOT)
+            return when {
+                p.contains("v380") || p.contains("macrovideo") || p.contains("av380") -> "V380 Pro" to CameraBrand.V380_PRO
+                p == "com.ringapp" || p.startsWith("com.ring.") -> "Ring" to CameraBrand.RING_CLOUD
+                p.contains("ezviz") -> "EZVIZ" to CameraBrand.EZVIZ
+                p.contains("hikvision") || p.contains("hikconnect") -> "Hikvision" to CameraBrand.HIKVISION
+                p.contains("tplink") || p.contains("tapo") -> "TP-Link Tapo" to CameraBrand.TPLINK_TAPO
+                p.contains("v720") || p.contains("naxclow") -> "V720" to CameraBrand.V720_NAXCLOW
+                p.contains("eye4") || p.contains("vstarcam") -> "Eye4" to CameraBrand.EYE4_VSTARCAM
+                else -> null
+            }
+        }
+
+        private fun isLikelyMotionOrAlarmAlert(pkg: String, title: String, text: String): Boolean {
+            val combined = "$title $text".lowercase(Locale.ROOT)
+            // Filtrar avisos de comunidad/promociones en Ring Neighbors
+            if (pkg.contains("ring", ignoreCase = true)) {
+                val ignoreWords = listOf("neighbor", "vecino", "offer", "oferta", "discount", "descuento", "plan", "protect", "battery", "batería")
+                if (ignoreWords.any { it in combined } &&
+                    listOf("motion", "movimiento", "doorbell", "timbre", "ring", "person", "persona", "front", "puerta").none { it in combined }
+                ) {
+                    return false
+                }
+            }
+            val alertKeywords = listOf(
+                "motion", "movimiento", "movi", "alarm", "alarma", "alert", "alerta",
+                "person", "persona", "human", "humano", "detect", "detectad", "intrusion",
+                "doorbell", "timbre", "ring", "visitor", "visita", "activity", "actividad",
+                "pet", "mascota", "vehicle", "vehículo", "car", "auto", "sound", "sonido", "cry"
+            )
+            // En apps V380, casi cualquier notificación no persistente es una alarma de cámara
+            if (pkg.contains("v380", ignoreCase = true) || pkg.contains("macrovideo", ignoreCase = true)) {
+                val nonAlert = listOf("update", "actualiz", "cloud", "nube", "vip", "promo", "coupon", "cupón", "offline", "desconect")
+                if (nonAlert.any { it in combined } && alertKeywords.none { it in combined }) {
+                    return false
+                }
+                return true
+            }
+            return alertKeywords.any { it in combined }
+        }
+    }
+
+    private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onCreate() {
+        super.onCreate()
+        AppSettings.init(applicationContext)
+    }
+
+    override fun onDestroy() {
+        bridgeScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        if (sbn == null) return
+        val pkg = sbn.packageName ?: return
+        if (pkg == applicationContext.packageName) return
+
+        // Ignorar notificaciones persistentes / en curso
+        val notif = sbn.notification ?: return
+        if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+
+        AppSettings.init(applicationContext)
+        if (!AppSettings.nativePushBridgeEnabled) return
+        if (AppSettings.telegramBotToken.isBlank() || AppSettings.telegramChatId.isBlank()) return
+
+        val sourceInfo = detectSourceBrand(pkg) ?: return
+        val (sourceAppName, brand) = sourceInfo
+
+        val extras = notif.extras
+        val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val shortText = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val detailText = bigText.ifBlank { shortText }
+
+        if (title.isBlank() && detailText.isBlank()) return
+        if (!isLikelyMotionOrAlarmAlert(pkg, title, detailText)) return
+
+        // Antiduplicado de 15 segundos por fuente+título
+        val dedupeKey = "$pkg|$title"
+        val now = System.currentTimeMillis()
+        val prev = lastForwardedMs[dedupeKey] ?: 0L
+        if (now - prev < 15_000L) return
+        lastForwardedMs[dedupeKey] = now
+
+        // Extraer imagen adjunta de la notificación si existe (0 ms y 0% batería extra)
+        val embeddedBitmap = extractNotificationBitmap(notif)
+
+        Log.i(TAG, "Alerta nativa interceptada de $sourceAppName: '$title' - '$detailText'")
+
+        bridgeScope.launch {
+            try {
+                val repo = CameraRepository(applicationContext)
+                val cameras = try { repo.camerasFlow.first() } catch (_: Exception) { emptyList() }
+                val ringToken = try { repo.ringRefreshTokenFlow.first() } catch (_: Exception) { "" }
+                if (ringToken.isNotBlank()) {
+                    RingCloudClient.setSavedRefreshToken(ringToken)
+                }
+
+                val matchedCamera = matchCamera(cameras, brand, title, detailText)
+                val displayCamName = matchedCamera?.name?.ifBlank { null }
+                    ?: title.ifBlank { sourceAppName }
+
+                // Intentar capturar un fotograma fresco de la cámara si la tenemos configurada;
+                // si no, usar la miniatura/foto embebida en la propia notificación.
+                var freshBitmap: Bitmap? = null
+                if (matchedCamera != null) {
+                    freshBitmap = tryFetchFreshSnapshot(matchedCamera)
+                }
+
+                val bestBitmap = freshBitmap ?: embeddedBitmap
+                val jpegBytes: ByteArray? = bestBitmap?.let { bmp ->
+                    try {
+                        if (!bmp.isRecycled) {
+                            val baos = ByteArrayOutputStream()
+                            bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                            baos.toByteArray()
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+
+                val timeStr = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()).format(Date(now))
+                val aiNote = buildString {
+                    append("📡 Sensor nativo ($sourceAppName)")
+                    if (detailText.isNotBlank()) {
+                        append(" • ")
+                        append(detailText.take(120))
+                    }
+                }
+
+                val res = if (jpegBytes != null && jpegBytes.isNotEmpty()) {
+                    TelegramBackupEngine.sendMotionAlert(
+                        botToken = AppSettings.telegramBotToken,
+                        chatId = AppSettings.telegramChatId,
+                        cameraName = displayCamName,
+                        gifFile = null,
+                        snapshot = null,
+                        aiLabel = aiNote,
+                        timestampStr = timeStr,
+                        motionPercent = 0f,
+                        snapshotJpegBytes = jpegBytes
+                    )
+                } else {
+                    TelegramBackupEngine.sendTextAlert(
+                        botToken = AppSettings.telegramBotToken,
+                        chatId = AppSettings.telegramChatId,
+                        cameraName = displayCamName,
+                        sourceLabel = sourceAppName,
+                        detailText = detailText.ifBlank { title },
+                        timestampStr = timeStr
+                    )
+                }
+
+                res.fold(
+                    onSuccess = { Log.i(TAG, "✅ Alerta nativa de $displayCamName reenviada a Telegram") },
+                    onFailure = { Log.w(TAG, "❌ Error reenviando alerta nativa a Telegram: ${it.message}") }
+                )
+
+                if (freshBitmap != null && !freshBitmap.isRecycled) {
+                    runCatching { freshBitmap.recycle() }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Error procesando alerta nativa de $sourceAppName", e)
+            }
+        }
+    }
+
+    private fun matchCamera(
+        cameras: List<CameraConfig>,
+        brand: CameraBrand?,
+        title: String,
+        text: String
+    ): CameraConfig? {
+        if (cameras.isEmpty()) return null
+        val haystack = "$title $text".lowercase(Locale.ROOT)
+
+        // 1. Coincidencia exacta por nombre o Device ID de la cámara
+        cameras.firstOrNull { cam ->
+            (cam.name.length >= 3 && haystack.contains(cam.name.lowercase(Locale.ROOT))) ||
+                (cam.deviceId.length >= 5 && haystack.contains(cam.deviceId.lowercase(Locale.ROOT)))
+        }?.let { return it }
+
+        // 2. Coincidencia por marca, priorizando cámaras con vigilancia activada
+        if (brand != null) {
+            cameras.firstOrNull { it.brand == brand && it.motionDetectionEnabled }?.let { return it }
+            cameras.firstOrNull { it.brand == brand }?.let { return it }
+        }
+        return null
+    }
+
+    private suspend fun tryFetchFreshSnapshot(camera: CameraConfig): Bitmap? {
+        return try {
+            when {
+                camera.isRingCloudNative() -> {
+                    val doorbotId = camera.deviceId.trim().filter(Char::isDigit).toLongOrNull() ?: 0L
+                    if (doorbotId > 0L) {
+                        RingCloudClient.triggerSnapshotUpdate(doorbotId)
+                        RingCloudClient.fetchDeviceSnapshot(doorbotId)
+                            ?.copy(Bitmap.Config.ARGB_8888, false)
+                    } else null
+                }
+                camera.isV380NativeProtocol() -> {
+                    V380NativeProtocol.fetchNativeSampleFrame(camera)
+                }
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractNotificationBitmap(notif: Notification): Bitmap? {
+        try {
+            val extras = notif.extras
+            val pic = extras?.getParcelable<Bitmap>(Notification.EXTRA_PICTURE)
+            if (pic != null && !pic.isRecycled && pic.width >= 64 && pic.height >= 64) {
+                return pic
+            }
+            val icon = notif.getLargeIcon()
+            if (icon != null) {
+                val drawable = icon.loadDrawable(applicationContext)
+                if (drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled) {
+                    val b = drawable.bitmap
+                    if (b.width >= 64 && b.height >= 64) return b
+                } else if (drawable != null && drawable.intrinsicWidth >= 64 && drawable.intrinsicHeight >= 64) {
+                    val bmp = Bitmap.createBitmap(drawable.intrinsicWidth, drawable.intrinsicHeight, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    drawable.setBounds(0, 0, canvas.width, canvas.height)
+                    drawable.draw(canvas)
+                    return bmp
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return null
+    }
+}

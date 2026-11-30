@@ -23,6 +23,7 @@ import com.frcam.app.backup.TelegramBackupEngine
 import com.frcam.app.data.AppSettings
 import com.frcam.app.data.MotionSensitivity
 import com.frcam.app.model.CameraConfig
+import com.frcam.app.service.CameraNotificationBridgeService
 import com.frcam.app.service.CameraSurveillanceService
 import com.frcam.app.ui.theme.FrColors
 import com.frcam.app.wear.PhoneWearSyncEngine
@@ -51,6 +52,10 @@ fun AppSettingsDialog(
     var isTestingTelegram by remember { mutableStateOf(false) }
 
     var bgSurveillance by remember { mutableStateOf(AppSettings.backgroundSurveillanceEnabled) }
+    var nativeBridgeEnabled by remember { mutableStateOf(AppSettings.nativePushBridgeEnabled) }
+    var hasNotifAccess by remember { mutableStateOf(CameraNotificationBridgeService.isNotificationAccessGranted(context)) }
+    var pollIntervalSec by remember { mutableIntStateOf(AppSettings.backgroundPollIntervalSec) }
+    var onlyWhenCharging by remember { mutableStateOf(AppSettings.surveillanceOnlyWhenCharging) }
     var survScheduleEnabled by remember { mutableStateOf(AppSettings.surveillanceScheduleEnabled) }
     var survStartMinutes by remember { mutableIntStateOf(AppSettings.surveillanceStartMinutes) }
     var survEndMinutes by remember { mutableIntStateOf(AppSettings.surveillanceEndMinutes) }
@@ -402,9 +407,97 @@ fun AppSettingsDialog(
 
                 HorizontalDivider()
 
+                // SECCIÓN MODO PUENTE NATIVO (0% BATERÍA — RECOMENDADO SAMSUNG)
+                Text(
+                    text = "Modo Puente Nativo (0% Batería — Recomendado)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = Color(0xFF34D399)
+                )
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = FrColors.card),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Puente V380 / Ring → Telegram (0% batería)",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF34D399)
+                                )
+                                Text(
+                                    text = "Usa el sensor interno de la propia cámara (alertas push de V380 Pro / Ring) y las reenvía con captura a Telegram al instante, sin mantener FrCam activo ni generar alertas de batería en Samsung.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = nativeBridgeEnabled,
+                                onCheckedChange = { enabled ->
+                                    hasNotifAccess = CameraNotificationBridgeService.isNotificationAccessGranted(context)
+                                    if (enabled && !hasNotifAccess) {
+                                        Toast.makeText(
+                                            context,
+                                            "Activa 'FrCam Puente de Alertas' en la pantalla de permisos que se abrirá ahora.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        CameraNotificationBridgeService.openNotificationAccessSettings(context)
+                                    }
+                                    nativeBridgeEnabled = enabled
+                                    AppSettings.updateNativePushBridge(enabled)
+                                    if (enabled && bgSurveillance) {
+                                        // Desactivar automáticamente el sondeo pesado para ahorrar 100% batería
+                                        bgSurveillance = false
+                                        AppSettings.updateBackgroundSurveillance(false)
+                                        CameraSurveillanceService.stop(context)
+                                        Toast.makeText(
+                                            context,
+                                            "✅ Puente 0% batería activado. Se detuvo el sondeo pesado en 2° plano.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (hasNotifAccess) "✅ Acceso a notificaciones concedido" else "⚠️ Falta permiso de acceso a notificaciones",
+                                fontSize = 11.sp,
+                                color = if (hasNotifAccess) Color(0xFF34D399) else Color(0xFFF59E0B),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    CameraNotificationBridgeService.openNotificationAccessSettings(context)
+                                    hasNotifAccess = CameraNotificationBridgeService.isNotificationAccessGranted(context)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (hasNotifAccess) "Revisar" else "Activar Permiso", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
                 // SECCIÓN VIGILANCIA EN SEGUNDO PLANO
                 Text(
-                    text = "Vigilancia en Segundo Plano (App Cerrada)",
+                    text = "Vigilancia Propia en 2° Plano (Modo Ahorro)",
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     color = Color(0xFF38BDF8)
@@ -422,12 +515,12 @@ fun AppSettingsDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = "Vigilar con pantalla apagada o app cerrada",
+                                    text = "Sondeo propio de FrCam (sin apps oficiales)",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp
                                 )
                                 Text(
-                                    text = "Mantiene activo el servicio de protección para detectar movimiento, emitir alertas push con GIF animado y respaldar a Telegram.",
+                                    text = "Si prefieres que FrCam revise las cámaras directamente sin usar las apps oficiales. Consume más batería que el Modo Puente.",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -444,6 +537,53 @@ fun AppSettingsDialog(
                                     }
                                 }
                             )
+                        }
+
+                        if (bgSurveillance) {
+                            HorizontalDivider(color = Color(0xFF334155))
+                            Text(
+                                text = "Intervalo de sondeo (mayor = menos batería):",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(10, 15, 20, 30, 60).forEach { sec ->
+                                    FilterChip(
+                                        selected = pollIntervalSec == sec,
+                                        onClick = {
+                                            pollIntervalSec = sec
+                                            AppSettings.updateBackgroundPollIntervalSec(sec)
+                                        },
+                                        label = { Text("${sec}s", fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = "Vigilar solo mientras carga",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp
+                                    )
+                                    Text(
+                                        text = "Pausa el sondeo en batería y lo reanuda automáticamente al conectar el cargador.",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = onlyWhenCharging,
+                                    onCheckedChange = {
+                                        onlyWhenCharging = it
+                                        AppSettings.updateSurveillanceOnlyWhenCharging(it)
+                                    }
+                                )
+                            }
                         }
 
                         HorizontalDivider(color = Color(0xFF334155))

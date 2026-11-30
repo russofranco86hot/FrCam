@@ -103,6 +103,11 @@ object TelegramBackupEngine {
         return chatId.trim().replace("\"", "").replace("'", "")
     }
 
+    private fun escapeHtml(text: String): String =
+        text.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+
     /**
      * Envía un mensaje de prueba a Telegram para validar que el Bot Token y el Chat ID
      * configurados por el usuario sean correctos y tengan permisos de escritura.
@@ -226,6 +231,7 @@ object TelegramBackupEngine {
     /**
      * Sube un GIF animado (sendAnimation) o foto (sendPhoto) del evento de movimiento a Telegram
      * con encabezado formateado y etiqueta de IA (Persona, Mascota, Vehículo).
+     * Si sendAnimation falla, realiza fallback automático a sendPhoto con la captura JPEG.
      */
     suspend fun sendMotionAlert(
         botToken: String,
@@ -234,7 +240,9 @@ object TelegramBackupEngine {
         gifFile: File?,
         snapshot: Bitmap?,
         aiLabel: String?,
-        timestampStr: String
+        timestampStr: String,
+        motionPercent: Float = 0f,
+        snapshotJpegBytes: ByteArray? = null
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         val token = sanitizeToken(botToken)
         val chat = sanitizeChatId(chatId)
@@ -243,61 +251,134 @@ object TelegramBackupEngine {
             return@withContext Result.failure(IllegalArgumentException("Token o Chat ID de Telegram no configurados."))
         }
 
-        try {
-            val caption = buildString {
-                append("🚨 <b>Alerta de Movimiento: $cameraName</b>\n")
-                append("⏰ <b>Hora:</b> $timestampStr\n")
-                if (!aiLabel.isNullOrBlank()) {
-                    append("🔍 <b>Detección IA:</b> $aiLabel\n")
-                }
-                append("📹 <i>FrCam Monitor Pro</i>")
+        val safeCamName = escapeHtml(cameraName.ifBlank { "Cámara" })
+        val safeAi = aiLabel?.takeIf { it.isNotBlank() }?.let { escapeHtml(it) }
+        val caption = buildString {
+            append("🚨 <b>Alerta de Movimiento: $safeCamName</b>\n")
+            append("⏰ <b>Hora:</b> ${escapeHtml(timestampStr)}\n")
+            if (safeAi != null) {
+                append("🔍 <b>Detección IA:</b> $safeAi\n")
             }
+            if (motionPercent > 0f) {
+                append("📊 <b>Actividad:</b> ${"%.1f".format(motionPercent)}%\n")
+            }
+            append("📹 <i>FrCam Monitor Pro</i>")
+        }
 
-            val hasValidGif = gifFile != null && gifFile.exists() && gifFile.length() > 0
-            val endpoint = if (hasValidGif) "sendAnimation" else "sendPhoto"
-            val fileParamName = if (hasValidGif) "animation" else "photo"
-            val fileName = if (hasValidGif) "motion.gif" else "snapshot.jpg"
+        fun resolveJpegBytes(): ByteArray? {
+            if (snapshotJpegBytes != null && snapshotJpegBytes.isNotEmpty()) return snapshotJpegBytes
+            if (snapshot != null && !snapshot.isRecycled) {
+                val baos = ByteArrayOutputStream()
+                snapshot.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                return baos.toByteArray()
+            }
+            return null
+        }
 
+        fun executeUpload(useGif: Boolean): Result<Boolean> {
             val multipartBuilder = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("chat_id", chat)
                 .addFormDataPart("caption", caption)
                 .addFormDataPart("parse_mode", "HTML")
 
-            if (hasValidGif && gifFile != null) {
+            val endpoint: String
+            if (useGif && gifFile != null && gifFile.exists() && gifFile.length() > 100L) {
+                endpoint = "sendAnimation"
                 val fileBody = gifFile.asRequestBody("image/gif".toMediaType())
-                multipartBuilder.addFormDataPart(fileParamName, fileName, fileBody)
-            } else if (snapshot != null) {
-                val baos = ByteArrayOutputStream()
-                snapshot.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-                val imageBytes = baos.toByteArray()
-                val imageBody = imageBytes.toRequestBody("image/jpeg".toMediaType())
-                multipartBuilder.addFormDataPart(fileParamName, fileName, imageBody)
+                multipartBuilder.addFormDataPart("animation", "motion.gif", fileBody)
             } else {
-                return@withContext Result.failure(IllegalArgumentException("Sin contenido multimedia para enviar."))
+                val jpegBytes = resolveJpegBytes()
+                    ?: return Result.failure(IllegalArgumentException("Sin contenido multimedia para enviar."))
+                endpoint = "sendPhoto"
+                val imageBody = jpegBytes.toRequestBody("image/jpeg".toMediaType())
+                multipartBuilder.addFormDataPart("photo", "snapshot.jpg", imageBody)
             }
 
             val request = Request.Builder()
                 .url("https://api.telegram.org/bot$token/$endpoint")
                 .post(multipartBuilder.build())
-                .header("User-Agent", "FrCam-Android/1.3")
+                .header("User-Agent", "FrCam-Android/1.4")
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
+            return try {
+                httpClient.newCall(request).execute().use { response ->
+                    val bodyStr = response.body?.string().orEmpty()
+                    val json = try { JSONObject(bodyStr) } catch (_: Exception) { JSONObject() }
+                    val ok = json.optBoolean("ok", false)
+                    if (response.isSuccessful && ok) {
+                        Log.d(TAG, "Alerta ($endpoint) respaldada exitosamente en Telegram ($cameraName)")
+                        Result.success(true)
+                    } else {
+                        val desc = json.optString("description", "Error ${response.code} en Telegram")
+                        Log.w(TAG, "Respuesta de error de Telegram ($endpoint): $desc")
+                        Result.failure(Exception(desc))
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error transmitiendo alerta ($endpoint) a Telegram", e)
+                Result.failure(e)
+            }
+        }
+
+        val hasValidGif = gifFile != null && gifFile.exists() && gifFile.length() > 100L
+        var result = executeUpload(useGif = hasValidGif)
+        if (result.isFailure) {
+            // Reintento único: si falló el GIF, hacer fallback directo a foto JPEG para garantizar entrega
+            kotlinx.coroutines.delay(900L)
+            result = executeUpload(useGif = false)
+        }
+        result
+    }
+
+    /**
+     * Envía una alerta de texto formateada en HTML a Telegram (usada por el Modo Puente Nativo
+     * cuando la notificación de la app oficial no incluye imagen y la cámara no devolvió captura).
+     */
+    suspend fun sendTextAlert(
+        botToken: String,
+        chatId: String,
+        cameraName: String,
+        sourceLabel: String,
+        detailText: String,
+        timestampStr: String
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val token = sanitizeToken(botToken)
+        val chat = sanitizeChatId(chatId)
+        if (token.isBlank() || chat.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Token o Chat ID de Telegram no configurados."))
+        }
+        try {
+            val text = buildString {
+                append("🚨 <b>Alerta de Movimiento: ${escapeHtml(cameraName)}</b>\n")
+                append("📡 <b>Origen:</b> Sensor nativo (${escapeHtml(sourceLabel)})\n")
+                if (detailText.isNotBlank()) {
+                    append("📝 <b>Detalle:</b> ${escapeHtml(detailText.take(200))}\n")
+                }
+                append("⏰ <b>Hora:</b> ${escapeHtml(timestampStr)}\n")
+                append("🔋 <i>FrCam Puente 0% Batería</i>")
+            }
+            val jsonBody = JSONObject().apply {
+                put("chat_id", chat)
+                put("text", text)
+                put("parse_mode", "HTML")
+            }
+            val requestBody = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url("https://api.telegram.org/bot$token/sendMessage")
+                .post(requestBody)
+                .header("User-Agent", "FrCam-Android/1.4")
+                .build()
+            httpClient.newCall(req).execute().use { response ->
+                val bodyStr = response.body.string()
                 val json = try { JSONObject(bodyStr) } catch (_: Exception) { JSONObject() }
-                val ok = json.optBoolean("ok", false)
-                if (response.isSuccessful && ok) {
-                    Log.d(TAG, "Alerta con GIF respaldada exitosamente en Telegram ($cameraName)")
+                if (response.isSuccessful && json.optBoolean("ok", false)) {
                     Result.success(true)
                 } else {
-                    val desc = json.optString("description", "Error ${response.code} en Telegram")
-                    Log.w(TAG, "Respuesta de error de Telegram: $desc")
-                    Result.failure(Exception(desc))
+                    Result.failure(Exception(json.optString("description", "Error ${response.code}")))
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error transmitiendo alerta a Telegram", e)
             Result.failure(e)
         }
     }
@@ -329,8 +410,8 @@ object TelegramBackupEngine {
 
         try {
             val caption = buildString {
-                append("🎬 <b>$captionLabel: $cameraName</b>\n")
-                append("⏰ <b>Hora:</b> $timestampStr\n")
+                append("🎬 <b>${escapeHtml(captionLabel)}: ${escapeHtml(cameraName)}</b>\n")
+                append("⏰ <b>Hora:</b> ${escapeHtml(timestampStr)}\n")
                 append("💾 <i>Guardado también en Movies/FrCam</i>")
             }
 

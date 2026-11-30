@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -185,6 +186,11 @@ fun SingleCameraDetailScreen(
     var showGalleryDialog by remember { mutableStateOf(false) }
     var showRecordingsDialog by remember(camera.id) { mutableStateOf(false) }
     var showDetailMenu by remember { mutableStateOf(false) }
+    var showTelegramClipDialog by remember { mutableStateOf(false) }
+    var telegramClipDurationSec by remember { mutableIntStateOf(15) }
+    var telegramClipCustomText by remember { mutableStateOf("15") }
+    var isSendingTelegramClip by remember(camera.id) { mutableStateOf(false) }
+    var telegramClipProgressSec by remember(camera.id) { mutableIntStateOf(0) }
     var showAuthDialog by remember(camera.id) { mutableStateOf(false) }
     var inputAuthUser by remember(camera.id, camera.username) { mutableStateOf(camera.username.ifBlank { "admin" }) }
     var inputAuthPass by remember(camera.id, camera.password) { mutableStateOf(camera.password) }
@@ -942,20 +948,26 @@ fun SingleCameraDetailScreen(
                     Button(
                         onClick = {
                             if (!isRecordingVideo) {
+                                frameCaptureHandle.clearAudioBuffer()
+                                frameCaptureHandle.recordAudioActive = true
                                 val started = videoRecorder.startRecording(
                                     scope = coroutineScope,
-                                    frameProvider = { frameCaptureHandle.captureCurrentBitmap(1280, 720) },
-                                    onElapsedSeconds = { sec -> recordingSeconds = sec }
+                                    frameProvider = { frameCaptureHandle.captureOwnedBitmap(1280, 720) },
+                                    onElapsedSeconds = { sec -> recordingSeconds = sec },
+                                    audioPcmProvider = { frameCaptureHandle.pollAudioPcm() },
+                                    recycleFrames = true
                                 )
                                 if (started) {
                                     isRecordingVideo = true
                                     recordingSeconds = 0
-                                    mediaFeedback = "Grabando video en vivo (.mp4)..."
+                                    mediaFeedback = "Grabando video + audio en vivo (.mp4)..."
                                 } else {
+                                    frameCaptureHandle.recordAudioActive = false
                                     mediaFeedback = "Error al iniciar el grabador MP4"
                                 }
                             } else {
                                 isRecordingVideo = false
+                                frameCaptureHandle.recordAudioActive = false
                                 mediaFeedback = "Procesando y guardando MP4 en Galería..."
                                 coroutineScope.launch {
                                     val res = videoRecorder.stopAndSaveToGallery()
@@ -1068,7 +1080,14 @@ fun SingleCameraDetailScreen(
                                         rawBitmap = lead,
                                         burstFrames = burst
                                     )
-                                    mediaFeedback = "Notificación con GIF animado enviada a la barra de estado"
+                                    val tgReady = com.frcam.app.data.AppSettings.telegramEnabled &&
+                                        com.frcam.app.data.AppSettings.telegramBotToken.isNotBlank() &&
+                                        com.frcam.app.data.AppSettings.telegramChatId.isNotBlank()
+                                    mediaFeedback = if (tgReady) {
+                                        "Alerta enviada a barra de estado + respaldo a Telegram"
+                                    } else {
+                                        "Alerta local enviada (activa Telegram en Ajustes Generales para recibirla ahí)"
+                                    }
                                 } else {
                                     Toast.makeText(context, "Espera a que cargue el video en vivo para capturar la alerta", Toast.LENGTH_SHORT).show()
                                 }
@@ -1078,6 +1097,188 @@ fun SingleCameraDetailScreen(
                     ) {
                         Text("Probar Alerta", fontSize = 11.sp)
                     }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Botón dedicado: Grabar X segundos de video con audio y enviar directo a Telegram
+                FilledTonalButton(
+                    onClick = {
+                        if (isSendingTelegramClip || isRecordingVideo) return@FilledTonalButton
+                        telegramClipCustomText = telegramClipDurationSec.toString()
+                        showTelegramClipDialog = true
+                    },
+                    enabled = !isSendingTelegramClip && !isRecordingVideo,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = Color(0xFF0369A1).copy(alpha = 0.28f),
+                        contentColor = Color(0xFF38BDF8)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isSendingTelegramClip) {
+                            "Grabando y enviando a Telegram (${telegramClipProgressSec}/${telegramClipDurationSec}s)..."
+                        } else {
+                            "Enviar Clip de Video con Audio a Telegram"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (showTelegramClipDialog) {
+                    val tgConfigured = com.frcam.app.data.AppSettings.telegramBotToken.isNotBlank() &&
+                        com.frcam.app.data.AppSettings.telegramChatId.isNotBlank()
+                    AlertDialog(
+                        onDismissRequest = { showTelegramClipDialog = false },
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = null,
+                                    tint = Color(0xFF38BDF8)
+                                )
+                                Text("Enviar Video con Audio a Telegram", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            }
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (!tgConfigured) {
+                                    Text(
+                                        text = "⚠️ Configura tu Bot Token y Chat ID de Telegram primero en Ajustes Generales.",
+                                        fontSize = 12.sp,
+                                        color = Color(0xFFF59E0B),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Elige cuántos segundos de video con audio de \"${camera.name}\" quieres grabar y enviar al bot de Telegram:",
+                                        fontSize = 12.sp,
+                                        color = Color(0xFFCBD5E1)
+                                    )
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(5, 10, 15, 30, 60).forEach { sec ->
+                                        FilterChip(
+                                            selected = telegramClipDurationSec == sec,
+                                            onClick = {
+                                                telegramClipDurationSec = sec
+                                                telegramClipCustomText = sec.toString()
+                                            },
+                                            label = { Text("${sec}s", fontSize = 12.sp) }
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = telegramClipCustomText,
+                                    onValueChange = { input ->
+                                        val digits = input.filter(Char::isDigit).take(3)
+                                        telegramClipCustomText = digits
+                                        digits.toIntOrNull()?.let { v ->
+                                            if (v in 3..180) telegramClipDurationSec = v
+                                        }
+                                    },
+                                    label = { Text("Duración personalizada (segundos, 3 a 180)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = tgConfigured,
+                                onClick = {
+                                    val durationSec = (telegramClipCustomText.toIntOrNull() ?: telegramClipDurationSec).coerceIn(3, 180)
+                                    telegramClipDurationSec = durationSec
+                                    showTelegramClipDialog = false
+
+                                    if (frameCaptureHandle.captureCurrentBitmap(320, 180) == null) {
+                                        Toast.makeText(context, "Espera a que cargue el video en vivo antes de grabar", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+
+                                    // Si Telegram estaba con token/chatId pero el switch apagado, asegurarlo activo para este envío
+                                    if (!com.frcam.app.data.AppSettings.telegramEnabled) {
+                                        com.frcam.app.data.AppSettings.updateTelegramSettings(
+                                            true,
+                                            com.frcam.app.data.AppSettings.telegramBotToken,
+                                            com.frcam.app.data.AppSettings.telegramChatId
+                                        )
+                                    }
+
+                                    frameCaptureHandle.clearAudioBuffer()
+                                    frameCaptureHandle.recordAudioActive = true
+                                    val started = videoRecorder.startRecording(
+                                        scope = coroutineScope,
+                                        frameProvider = { frameCaptureHandle.captureOwnedBitmap(854, 480) },
+                                        onElapsedSeconds = { sec ->
+                                            recordingSeconds = sec
+                                            telegramClipProgressSec = sec
+                                        },
+                                        audioPcmProvider = { frameCaptureHandle.pollAudioPcm() },
+                                        recycleFrames = true
+                                    )
+                                    if (!started) {
+                                        frameCaptureHandle.recordAudioActive = false
+                                        Toast.makeText(context, "No se pudo iniciar la grabación de video con audio", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+
+                                    isRecordingVideo = true
+                                    isSendingTelegramClip = true
+                                    recordingSeconds = 0
+                                    telegramClipProgressSec = 0
+                                    mediaFeedback = "Grabando clip con audio (${durationSec}s) para Telegram..."
+
+                                    val appCtx = context.applicationContext
+                                    coroutineScope.launch {
+                                        try {
+                                            delay(durationSec * 1000L)
+                                        } finally {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                                isRecordingVideo = false
+                                                frameCaptureHandle.recordAudioActive = false
+                                                mediaFeedback = "Subiendo clip MP4 con audio (${durationSec}s) a Telegram..."
+                                                val res = try {
+                                                    videoRecorder.stopAndSaveToGallery(
+                                                        sendToTelegram = true,
+                                                        captionLabel = "Clip en Vivo con Audio (${durationSec}s)"
+                                                    )
+                                                } catch (e: Exception) {
+                                                    Result.failure(e)
+                                                }
+                                                isSendingTelegramClip = false
+                                                val msg = res.fold(
+                                                    onSuccess = { it },
+                                                    onFailure = { it.message ?: "Error al enviar clip a Telegram" }
+                                                )
+                                                mediaFeedback = msg
+                                                runCatching {
+                                                    Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Grabar y Enviar (${telegramClipCustomText.toIntOrNull()?.coerceIn(3, 180) ?: telegramClipDurationSec}s)")
+                            }
+                        },
+                        dismissButton = {
+                            OutlinedButton(onClick = { showTelegramClipDialog = false }) {
+                                Text("Cancelar")
+                            }
+                        }
+                    )
                 }
 
                 if (!mediaFeedback.isNullOrBlank()) {
