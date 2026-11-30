@@ -1,6 +1,7 @@
 package com.frcam.app.ai
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
@@ -39,28 +40,86 @@ object CameraAiDetector {
 
     private val labeler by lazy {
         val options = ImageLabelerOptions.Builder()
-            .setConfidenceThreshold(0.45f)
+            .setConfidenceThreshold(0.60f)
             .build()
         ImageLabeling.getClient(options)
     }
 
-    suspend fun analyzeFrame(bitmap: Bitmap): AiDetection {
+    private val PERSON_LABELS = setOf(
+        "person", "human", "man", "woman", "girl", "boy", "child", "pedestrian", "face"
+    )
+    private val DOG_LABELS = setOf("dog", "puppy")
+    private val CAT_LABELS = setOf("cat", "kitten")
+    private val VEHICLE_LABELS = setOf(
+        "car", "vehicle", "automobile", "motorcycle", "bicycle", "truck", "van", "bus"
+    )
+    private val NATURE_LABELS = setOf(
+        "plant", "tree", "leaf", "flora", "flower", "grass", "branch", "vegetation", "lawn"
+    )
+
+    /**
+     * Clasifica el objeto en movimiento. Si se provee [motionRegion], recorta la zona con
+     * actividad real (con margen del 25%) para evitar falsos positivos sobre objetos estáticos
+     * del fondo (alfombras, muebles, arbustos, sombras).
+     */
+    suspend fun analyzeFrame(bitmap: Bitmap, motionRegion: Rect? = null): AiDetection {
+        if (bitmap.isRecycled || bitmap.width < 32 || bitmap.height < 32) {
+            return AiDetection(AiCategory.GENERAL, "Movimiento", 0f, "🚨", false)
+        }
+
+        var cropped: Bitmap? = null
         return try {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            val labels = suspendCancellableCoroutine { cont ->
+            val targetBitmap = if (motionRegion != null && motionRegion.width() > 0 && motionRegion.height() > 0) {
+                val padX = (motionRegion.width() * 0.25f).toInt().coerceAtLeast(24)
+                val padY = (motionRegion.height() * 0.25f).toInt().coerceAtLeast(24)
+                var left = (motionRegion.left - padX).coerceAtLeast(0)
+                var top = (motionRegion.top - padY).coerceAtLeast(0)
+                var right = (motionRegion.right + padX).coerceAtMost(bitmap.width)
+                var bottom = (motionRegion.bottom + padY).coerceAtMost(bitmap.height)
+
+                // Garantizar tamaño mínimo razonable para el clasificador
+                val minSide = 140
+                if (right - left < minSide && bitmap.width >= minSide) {
+                    val cx = (left + right) / 2
+                    left = (cx - minSide / 2).coerceIn(0, bitmap.width - minSide)
+                    right = left + minSide
+                }
+                if (bottom - top < minSide && bitmap.height >= minSide) {
+                    val cy = (top + bottom) / 2
+                    top = (cy - minSide / 2).coerceIn(0, bitmap.height - minSide)
+                    bottom = top + minSide
+                }
+
+                val w = (right - left).coerceAtLeast(1)
+                val h = (bottom - top).coerceAtLeast(1)
+                if (w < bitmap.width || h < bitmap.height) {
+                    cropped = Bitmap.createBitmap(bitmap, left, top, w, h)
+                    cropped!!
+                } else {
+                    bitmap
+                }
+            } else {
+                bitmap
+            }
+
+            val image = InputImage.fromBitmap(targetBitmap, 0)
+            val rawLabels = suspendCancellableCoroutine { cont ->
                 labeler.process(image)
                     .addOnSuccessListener { cont.resume(it) }
                     .addOnFailureListener { cont.resume(emptyList()) }
             }
 
-            if (labels.isEmpty()) {
+            if (rawLabels.isEmpty()) {
                 return AiDetection(AiCategory.GENERAL, "Movimiento", 0f, "🚨", false)
             }
 
-            // 1. Detectar Personas (máxima prioridad)
-            for (lbl in labels) {
+            // Ordenar por confianza descendente y evaluar solo las etiquetas principales
+            val topLabels = rawLabels.sortedByDescending { it.confidence }.take(4)
+
+            // 1. Detectar Personas (máxima prioridad, umbral >= 65%)
+            for (lbl in topLabels) {
                 val t = lbl.text.lowercase()
-                if (t in listOf("person", "human", "man", "woman", "girl", "boy", "child", "baby", "pedestrian", "crowd")) {
+                if (t in PERSON_LABELS && lbl.confidence >= 0.65f) {
                     return AiDetection(
                         category = AiCategory.PERSON,
                         label = "Persona",
@@ -71,42 +130,10 @@ object CameraAiDetector {
                 }
             }
 
-            // 2. Detectar Mascotas (Perros, Gatos, Animales)
-            for (lbl in labels) {
+            // 2. Detectar Vehículos (umbral >= 68%)
+            for (lbl in topLabels) {
                 val t = lbl.text.lowercase()
-                if (t in listOf("dog", "puppy", "hound", "canidae", "canine")) {
-                    return AiDetection(
-                        category = AiCategory.PET,
-                        label = "Perro",
-                        confidence = lbl.confidence,
-                        emoji = "🐕",
-                        isSmartTarget = true
-                    )
-                }
-                if (t in listOf("cat", "kitten", "feline", "felidae")) {
-                    return AiDetection(
-                        category = AiCategory.PET,
-                        label = "Gato",
-                        confidence = lbl.confidence,
-                        emoji = "🐈",
-                        isSmartTarget = true
-                    )
-                }
-                if (t in listOf("pet", "animal", "mammal", "bird", "carnivore")) {
-                    return AiDetection(
-                        category = AiCategory.PET,
-                        label = "Mascota",
-                        confidence = lbl.confidence,
-                        emoji = "🐾",
-                        isSmartTarget = true
-                    )
-                }
-            }
-
-            // 3. Detectar Vehículos
-            for (lbl in labels) {
-                val t = lbl.text.lowercase()
-                if (t in listOf("car", "vehicle", "automobile", "motorcycle", "bicycle", "truck", "van", "bus", "transportation")) {
+                if (t in VEHICLE_LABELS && lbl.confidence >= 0.68f) {
                     val name = when {
                         "motorcycle" in t -> "Moto"
                         "bicycle" in t -> "Bicicleta"
@@ -127,33 +154,52 @@ object CameraAiDetector {
                 }
             }
 
+            // 3. Detectar Mascotas: exigir etiqueta específica (perro/gato), alta certeza (>= 78%)
+            // y que esté entre las 2 etiquetas principales para eliminar falsos positivos sobre el fondo.
+            for ((idx, lbl) in topLabels.take(2).withIndex()) {
+                if (idx > 1) break
+                val t = lbl.text.lowercase()
+                if (t in DOG_LABELS && lbl.confidence >= 0.78f) {
+                    return AiDetection(
+                        category = AiCategory.PET,
+                        label = "Perro",
+                        confidence = lbl.confidence,
+                        emoji = "🐕",
+                        isSmartTarget = true
+                    )
+                }
+                if (t in CAT_LABELS && lbl.confidence >= 0.78f) {
+                    return AiDetection(
+                        category = AiCategory.PET,
+                        label = "Gato",
+                        confidence = lbl.confidence,
+                        emoji = "🐈",
+                        isSmartTarget = true
+                    )
+                }
+            }
+
             // 4. Detectar si es solo vegetación / hojas / viento
-            val best = labels.maxByOrNull { it.confidence }
-            val bestText = best?.text?.lowercase().orEmpty()
-            if (bestText in listOf("plant", "tree", "leaf", "flora", "flower", "grass", "branch", "vegetation", "lawn")) {
+            val best = topLabels.first()
+            val bestText = best.text.lowercase()
+            if (bestText in NATURE_LABELS && best.confidence >= 0.62f) {
                 return AiDetection(
                     category = AiCategory.NATURE,
                     label = "Vegetación / Viento",
-                    confidence = best?.confidence ?: 0.5f,
+                    confidence = best.confidence,
                     emoji = "🍃",
                     isSmartTarget = false
                 )
             }
 
-            // 5. Otro objeto genérico detectado
-            if (best != null) {
-                AiDetection(
-                    category = AiCategory.OBJECT,
-                    label = best.text,
-                    confidence = best.confidence,
-                    emoji = "📦",
-                    isSmartTarget = false
-                )
-            } else {
-                AiDetection(AiCategory.GENERAL, "Movimiento", 0f, "🚨", false)
-            }
+            // 5. Sin clasificación de alta certeza: reportar movimiento general sin inventar etiquetas
+            AiDetection(AiCategory.GENERAL, "Movimiento", 0f, "🚨", false)
         } catch (_: Exception) {
             AiDetection(AiCategory.GENERAL, "Movimiento", 0f, "🚨", false)
+        } finally {
+            try {
+                if (cropped != null && !cropped!!.isRecycled) cropped!!.recycle()
+            } catch (_: Exception) {}
         }
     }
 }

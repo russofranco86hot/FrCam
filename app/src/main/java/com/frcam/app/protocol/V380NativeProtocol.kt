@@ -510,6 +510,7 @@ object V380NativeProtocol {
             val targetPort = if (isCloud) 8800 else port
             try {
                 var authTicket = 0L
+                var sessionId = 0L
                 var deviceVersion = 0
                 Socket().use { authSocket ->
                     authSocket.soTimeout = 3000
@@ -546,6 +547,7 @@ object V380NativeProtocol {
                     if (resp != null && readUInt32LE(resp, 0) == 1168L && readUInt32LE(resp, 4) == 1001L) {
                         deviceVersion = resp[12].toInt() and 0xFF
                         authTicket = readUInt32LE(resp, 13)
+                        sessionId = readUInt32LE(resp, 17)
                     }
                 }
 
@@ -565,55 +567,141 @@ object V380NativeProtocol {
                         writeUInt32LE(cmd301, 8, 0L)
                         writeUInt16LE(cmd301, 12, 20)
                         writeUInt32LE(cmd301, 14, authTicket)
-                        writeUInt32LE(cmd301, 22, 4097L)
+                        writeUInt32LE(cmd301, 22, 4096L) // audio off para muestreo rápido
+                        writeUInt32LE(cmd301, 26, 0L)    // SD substream rápido
                     } else {
-                        writeUInt32LE(cmd301, 4, 0L)
-                        writeUInt32LE(cmd301, 8, 1002L)
-                        writeUInt16LE(cmd301, 12, 20)
-                        writeUInt32LE(cmd301, 14, authTicket)
-                        writeUInt32LE(cmd301, 22, 4097L)
+                        writeUInt32LE(cmd301, 4, 1022L)
+                        val hostnameBytes = "$devId.nvdvr.net".toByteArray(Charsets.US_ASCII)
+                        System.arraycopy(hostnameBytes, 0, cmd301, 8, min(hostnameBytes.size, 50))
+                        writeUInt32LE(cmd301, 58, targetPort.toLong())
+                        writeUInt32LE(cmd301, 62, devId)
+                        writeUInt32LE(cmd301, 66, authTicket)
+                        writeUInt32LE(cmd301, 70, sessionId)
+                        writeUInt32LE(cmd301, 74, 0L) // SD substream
+                        cmd301[78] = 20
+                        writeUInt32LE(cmd301, 79, 1L)
                     }
                     out.write(cmd301)
                     out.flush()
 
-                    val resp301 = receiveAtLeast(input, 256, 12)
-                    if (resp301 != null && readUInt32LE(resp301, 0) == 401L) {
-                        val sessionTicket = readUInt32LE(resp301, 8)
+                    val resp401 = receiveAtLeast(input, 412, 8)
+                    if (resp401 != null && readUInt32LE(resp401, 0) == 401L) {
+                        var communicationVersion = 0
+                        var width = 640
+                        var height = 360
+                        if (!isCloud && resp401.size >= 18) {
+                            communicationVersion = readUInt16LE(resp401, 8)
+                            val w = readUInt32LE(resp401, 10).toInt()
+                            val h = readUInt32LE(resp401, 14).toInt()
+                            if (w in 160..4096 && h in 120..4096) {
+                                width = w
+                                height = h
+                            }
+                        }
+
                         val cmd303 = ByteArray(256)
                         writeUInt32LE(cmd303, 0, 303L)
-                        writeUInt32LE(cmd303, 4, sessionTicket)
-                        cmd303[8] = 0 // Substream
+                        writeUInt16LE(cmd303, 4, 0x3001)
                         out.write(cmd303)
                         out.flush()
 
-                        val headerBuf = ByteArray(12)
+                        val header12 = ByteArray(12)
+                        var payloadBuf = ByteArray(65536)
+                        val frameOut = ByteArrayOutputStream(131072)
+                        var frameTotal = 0
+                        var nextFragment = 0
+                        var assemblingFrame = false
                         val aesKey = generateMediaKey(authTicket)
-                        val needDecrypt = deviceVersion >= 20
+                        val needDecrypt = deviceVersion > 30
 
-                        var attempts = 0
-                        while (attempts < 15) {
-                            attempts++
-                            val bytesRead = readExact(input, headerBuf, 0, 12)
-                            if (bytesRead < 12) break
+                        var packets = 0
+                        var sampleCodec: MediaCodec? = null
+                        var sampleCodecH265: Boolean? = null
+                        val sampleBufInfo = MediaCodec.BufferInfo()
+                        var samplePts = 0L
+                        try {
+                            while (packets < 160) {
+                                packets++
+                                if (readExact(input, header12, 0, 12) < 12) break
+                                if (header12[0] != 0x7F.toByte()) continue
 
-                            val packetType = headerBuf[0]
-                            val payloadSize = (headerBuf[1].toInt() and 0xFF) or
-                                ((headerBuf[2].toInt() and 0xFF) shl 8) or
-                                ((headerBuf[3].toInt() and 0xFF) shl 16)
+                                val type = header12[1]
+                                val totalFrame = readUInt16LE(header12, 3)
+                                val curFrame = readUInt16LE(header12, 5)
+                                val payLen = readUInt16LE(header12, 7)
 
-                            if (payloadSize <= 0 || payloadSize > 800_000) break
-                            val payload = ByteArray(payloadSize)
-                            val readLen = readExact(input, payload, 0, payloadSize)
-                            if (readLen < payloadSize) break
+                                if (payLen <= 0 || payLen > 32768 || totalFrame <= 0 || curFrame >= totalFrame) {
+                                    continue
+                                }
+                                if (payloadBuf.size < payLen) payloadBuf = ByteArray(payLen)
+                                if (readExact(input, payloadBuf, 0, payLen) < payLen) break
 
-                            if (packetType.toInt() == 0x01 || packetType.toInt() == 0x03) {
-                                val extracted = tryExtractVideoPayload(payload, needDecrypt, deviceVersion, aesKey)
+                                // Ignorar audio y keepalive
+                                if (type == 0x16.toByte() || type == 0x1A.toByte() || type == 0x5B.toByte()) {
+                                    continue
+                                }
+
+                                if (curFrame == 0 || !assemblingFrame || totalFrame != frameTotal || curFrame != nextFragment) {
+                                    frameOut.reset()
+                                    frameTotal = totalFrame
+                                    nextFragment = 0
+                                    assemblingFrame = true
+                                }
+                                frameOut.write(payloadBuf, 0, payLen)
+                                nextFragment = curFrame + 1
+
+                                if (curFrame != totalFrame - 1) continue
+                                val full = frameOut.toByteArray()
+                                frameOut.reset()
+                                assemblingFrame = false
+
+                                if (full.size < 16) continue
+                                val extracted = tryExtractVideoPayload(full, needDecrypt, communicationVersion, aesKey)
                                 if (extracted != null) {
                                     val (nalBytes, isH265) = extracted
-                                    val bmp = decodeNalToBitmap(nalBytes, isH265, 640, 360)
-                                    if (bmp != null) return@withContext bmp
+                                    if (sampleCodec == null || sampleCodecH265 != isH265) {
+                                        runCatching { sampleCodec?.stop(); sampleCodec?.release() }
+                                        val mime = if (isH265) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+                                        val fmt = MediaFormat.createVideoFormat(mime, width, height)
+                                        sampleCodec = MediaCodec.createDecoderByType(mime).apply {
+                                            configure(fmt, null, null, 0)
+                                            start()
+                                        }
+                                        sampleCodecH265 = isH265
+                                    }
+                                    val dec = sampleCodec ?: continue
+                                    val inIdx = dec.dequeueInputBuffer(30_000L)
+                                    if (inIdx >= 0) {
+                                        val inBuf = dec.getInputBuffer(inIdx)
+                                        if (inBuf != null) {
+                                            inBuf.clear()
+                                            val len = nalBytes.size.coerceAtMost(inBuf.capacity())
+                                            inBuf.put(nalBytes, 0, len)
+                                            samplePts += 40_000L
+                                            dec.queueInputBuffer(inIdx, 0, len, samplePts, 0)
+                                        }
+                                    }
+                                    // Drenar salida manejando INFO_OUTPUT_FORMAT_CHANGED hasta obtener el primer frame real
+                                    var tries = 0
+                                    while (tries < 6) {
+                                        tries++
+                                        val outIdx = dec.dequeueOutputBuffer(sampleBufInfo, 40_000L)
+                                        if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                                            continue
+                                        } else if (outIdx >= 0) {
+                                            val image = dec.getOutputImage(outIdx)
+                                            val bmp = image?.let { yuvImageToBitmap(it) }
+                                            image?.close()
+                                            dec.releaseOutputBuffer(outIdx, false)
+                                            if (bmp != null) return@withContext bmp
+                                        } else {
+                                            break
+                                        }
+                                    }
                                 }
                             }
+                        } finally {
+                            runCatching { sampleCodec?.stop(); sampleCodec?.release() }
                         }
                     }
                 }
@@ -662,22 +750,52 @@ object V380NativeProtocol {
 
     private fun yuvImageToBitmap(image: android.media.Image): Bitmap? {
         return try {
-            val yBuffer = image.planes[0].buffer
-            val uBuffer = image.planes[1].buffer
-            val vBuffer = image.planes[2].buffer
+            val width = image.width
+            val height = image.height
+            val yPlane = image.planes[0]
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
 
-            val ySize = yBuffer.remaining()
-            val uSize = uBuffer.remaining()
-            val vSize = vBuffer.remaining()
+            val yBuf = yPlane.buffer
+            val uBuf = uPlane.buffer
+            val vBuf = vPlane.buffer
 
-            val nv21 = ByteArray(ySize + uSize + vSize)
-            yBuffer.get(nv21, 0, ySize)
-            vBuffer.get(nv21, ySize, vSize)
-            uBuffer.get(nv21, ySize + vSize, uSize)
+            val nv21 = ByteArray(width * height * 3 / 2)
+            val yRowStride = yPlane.rowStride
+            val yPixelStride = yPlane.pixelStride
+            var pos = 0
+            for (row in 0 until height) {
+                val rowStart = row * yRowStride
+                if (yPixelStride == 1) {
+                    yBuf.position(rowStart)
+                    yBuf.get(nv21, pos, width)
+                    pos += width
+                } else {
+                    for (col in 0 until width) {
+                        nv21[pos++] = yBuf.get(rowStart + col * yPixelStride)
+                    }
+                }
+            }
 
-            val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+            val uvHeight = height / 2
+            val uvWidth = width / 2
+            val uRowStride = uPlane.rowStride
+            val uPixelStride = uPlane.pixelStride
+            val vRowStride = vPlane.rowStride
+            val vPixelStride = vPlane.pixelStride
+
+            for (row in 0 until uvHeight) {
+                val uRowStart = row * uRowStride
+                val vRowStart = row * vRowStride
+                for (col in 0 until uvWidth) {
+                    nv21[pos++] = vBuf.get(vRowStart + col * vPixelStride)
+                    nv21[pos++] = uBuf.get(uRowStart + col * uPixelStride)
+                }
+            }
+
+            val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
             val out = ByteArrayOutputStream()
-            yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 80, out)
+            yuvImage.compressToJpeg(Rect(0, 0, width, height), 80, out)
             val jpeg = out.toByteArray()
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
         } catch (_: Exception) {
@@ -1307,6 +1425,10 @@ object V380NativeProtocol {
                 val header12 = ByteArray(12)
                 var payloadBuf = ByteArray(65536)
                 val frameOut = ByteArrayOutputStream(131072)
+                val audioOut = ByteArrayOutputStream(8192)
+                var audioTotal = 0
+                var nextAudioFrag = 0
+                var assemblingAudio = false
                 var frameTotal = 0
                 var nextFragment = 0
                 var frameStartType: Byte = 0
@@ -1331,9 +1453,40 @@ object V380NativeProtocol {
                     }
                     if (readExact(input, payloadBuf, 0, payLen) < payLen) break
 
-                    // Handle incoming live audio stream packets (type 0x16 or 0x1A)
+                    // Handle incoming live audio stream packets (type 0x1A = modern V380 PCMA, 0x16 = legacy V380 IMA-ADPCM)
                     if (type == 0x16.toByte() || type == 0x1A.toByte()) {
-                        onAudioPacket?.invoke(payloadBuf.copyOf(payLen), type)
+                        val fullAudio: ByteArray? = if (totalFrame == 1) {
+                            payloadBuf.copyOf(payLen)
+                        } else {
+                            if (curFrame == 0 || !assemblingAudio || totalFrame != audioTotal || curFrame != nextAudioFrag) {
+                                audioOut.reset()
+                                audioTotal = totalFrame
+                                nextAudioFrag = 0
+                                assemblingAudio = true
+                            }
+                            audioOut.write(payloadBuf, 0, payLen)
+                            nextAudioFrag = curFrame + 1
+                            if (curFrame == totalFrame - 1) {
+                                val assembled = audioOut.toByteArray()
+                                audioOut.reset()
+                                assemblingAudio = false
+                                assembled
+                            } else {
+                                null
+                            }
+                        }
+
+                        if (fullAudio != null && fullAudio.size > 16) {
+                            val extractedAudio = extractAudioPayload(
+                                fullAudio = fullAudio,
+                                packetType = type,
+                                needDecrypt = needDecrypt,
+                                aesKey = aesKey
+                            )
+                            if (extractedAudio.isNotEmpty()) {
+                                onAudioPacket?.invoke(extractedAudio, type)
+                            }
+                        }
                         continue
                     }
                     if (type == 0x5B.toByte()) {
@@ -1381,6 +1534,42 @@ object V380NativeProtocol {
         } finally {
             unregisterActiveStream(cameraId)
         }
+    }
+
+    /**
+     * Extrae y descifra el payload de audio del protocolo nativo V380 (réplica exacta de V380 Pro):
+     * - Cabecera interna de 16 bytes: frameId(4) + frameType(2) + frameRate(2) + timestamp(8)
+     * - Si deviceVersion > 30 (needDecrypt), descifra SIEMPRE todos los bloques de 16 bytes con AES-128-ECB/NoPadding.
+     * - Tipo 0x1A: audio G.711 A-law (PCMA 8000Hz mono) puro desde el byte 0 del payload.
+     * - Tipo 0x16: audio legacy IMA-ADPCM con 4 bytes extra de subcabecera (20 bytes totales de cabecera).
+     */
+    private fun extractAudioPayload(
+        fullAudio: ByteArray,
+        packetType: Byte,
+        needDecrypt: Boolean,
+        aesKey: ByteArray
+    ): ByteArray {
+        if (fullAudio.size <= 16) return ByteArray(0)
+        val payload = fullAudio.copyOfRange(16, fullAudio.size)
+        if (needDecrypt && payload.size >= 16) {
+            try {
+                decryptAudioFrame(payload, payload.size, aesKey)
+            } catch (_: Exception) {
+            }
+        }
+        if (packetType == 0x16.toByte() && payload.size > 4) {
+            return payload.copyOfRange(4, payload.size)
+        }
+        return payload
+    }
+
+    private fun decryptAudioFrame(data: ByteArray, length: Int, aesKey: ByteArray) {
+        val alignedSize = (length / 16) * 16
+        if (alignedSize <= 0) return
+        val cipher = Cipher.getInstance("AES/ECB/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"))
+        val dec = cipher.doFinal(data, 0, alignedSize)
+        System.arraycopy(dec, 0, data, 0, alignedSize)
     }
 
     private fun tryExtractVideoPayload(

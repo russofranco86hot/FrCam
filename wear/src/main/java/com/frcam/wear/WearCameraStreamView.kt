@@ -393,6 +393,7 @@ fun WearCameraStreamView(
                     val surface = activeSurface ?: return@LaunchedEffect
                     if (!surface.isValid) return@LaunchedEffect
 
+                    audioPlayer.resetDecoderState()
                     isConnecting = true
                     errorMessage = null
 
@@ -460,7 +461,7 @@ fun WearCameraStreamView(
                                 } catch (_: Exception) {}
                             },
                             onAudioPacket = { audioBytes, packetType ->
-                                audioPlayer.playAudioFrame(audioBytes, isAlaw = (packetType == 0x16.toByte() || packetType == 0x1A.toByte()))
+                                audioPlayer.playV380AudioFrame(audioBytes, packetType)
                             },
                             onError = { err ->
                                 errorMessage = err

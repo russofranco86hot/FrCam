@@ -153,6 +153,7 @@ fun CameraDashboardScreen(
     var showBackupDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var cameraToDelete by remember { mutableStateOf<CameraConfig?>(null) }
+    var statusPopupCategory by remember { mutableStateOf<String?>(null) }
 
     val allGroups = remember(cameras) {
         val set = linkedSetOf("Todas")
@@ -216,6 +217,120 @@ fun CameraDashboardScreen(
                 }
             }
         }
+    }
+
+    if (statusPopupCategory != null) {
+        val cat = statusPopupCategory!!
+        val (dialogTitle, accentColor, filteredCams) = when (cat) {
+            "LIVE" -> Triple(
+                "Cámaras en vivo (${cameras.count { it.liveInDashboard }})",
+                FrColors.success,
+                cameras.filter { it.liveInDashboard }
+            )
+            "ARMED" -> Triple(
+                "Cámaras vigilando (${cameras.count { it.motionDetectionEnabled }})",
+                FrColors.warning,
+                cameras.filter { it.motionDetectionEnabled }
+            )
+            else -> Triple(
+                "Grabación horaria (${cameras.count { it.autoRecordMode == com.frcam.app.data.AutoRecordMode.SCHEDULE }})",
+                Color(0xFFF87171),
+                cameras.filter { it.autoRecordMode == com.frcam.app.data.AutoRecordMode.SCHEDULE }
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { statusPopupCategory = null },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                    Text(dialogTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                if (filteredCams.isEmpty()) {
+                    Text(
+                        text = when (cat) {
+                            "LIVE" -> "No hay cámaras reproduciendo vista previa en vivo."
+                            "ARMED" -> "No hay cámaras con vigilancia de movimiento activa."
+                            else -> "No hay cámaras con grabación horaria programada."
+                        },
+                        fontSize = 13.sp,
+                        color = FrColors.textSecondary
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        filteredCams.forEach { cam ->
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        statusPopupCategory = null
+                                        onSelectCamera(cam)
+                                    },
+                                colors = CardDefaults.cardColors(containerColor = FrColors.cardHigh),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cam.name.ifBlank { "Cámara sin nombre" },
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${cam.groupName.ifBlank { "Casa" }} • ${cam.displayAddressLabel()}",
+                                            fontSize = 11.sp,
+                                            color = FrColors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (cat == "LIVE") {
+                                        OutlinedButton(
+                                            onClick = { onToggleLiveDashboard(cam, false) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text("Pausar", fontSize = 10.sp)
+                                        }
+                                    } else if (cat == "ARMED") {
+                                        OutlinedButton(
+                                            onClick = { onToggleMotion(cam, false) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text("Desarmar", fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { statusPopupCategory = null }) {
+                    Text("Cerrar")
+                }
+            }
+        )
     }
 
     if (showBackupDialog) {
@@ -697,9 +812,17 @@ fun CameraDashboardScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (liveCount > 0) FrColors.success.copy(alpha = 0.14f) else FrColors.cardHigh)
+                                        .clickable { statusPopupCategory = "LIVE" }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .size(7.dp)
@@ -713,7 +836,15 @@ fun CameraDashboardScreen(
                                         color = FrColors.textPrimary
                                     )
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (armedCount > 0) FrColors.warning.copy(alpha = 0.14f) else FrColors.cardHigh)
+                                        .clickable { statusPopupCategory = "ARMED" }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
                                     Icon(
                                         imageVector = Icons.Default.Shield,
                                         contentDescription = null,
@@ -723,16 +854,25 @@ fun CameraDashboardScreen(
                                     Text(
                                         text = "$armedCount vigilando",
                                         fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = if (armedCount > 0) FrColors.warning else FrColors.textSecondary
                                     )
                                 }
                                 if (schedCount > 0) {
-                                    Text(
-                                        text = "â€¢ $schedCount horario",
-                                        fontSize = 11.sp,
-                                        color = Color(0xFFF87171),
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFFF87171).copy(alpha = 0.14f))
+                                            .clickable { statusPopupCategory = "SCHEDULE" }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            text = "$schedCount horario",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFF87171),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                             if (cameras.size >= 3) {
@@ -1227,8 +1367,17 @@ private fun CameraGridTile(
                                 )
                             }
                             Text(
+                                text = camera.name.ifBlank { "Cámara sin nombre" },
+                                color = Color.White,
+                                fontSize = if (isCompact) 12.sp else 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
                                 text = if (camera.motionDetectionEnabled) "Vigilancia Activa" else "Vista previa pausada",
-                                color = FrColors.textPrimary,
+                                color = if (camera.motionDetectionEnabled) FrColors.warning else FrColors.textPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1273,14 +1422,16 @@ private fun CameraGridTile(
                     }
                     Box(
                         modifier = Modifier
-                            .background(Color(0xFF1E293B).copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                            .background(Color(0xFF0F172A).copy(alpha = 0.85f), RoundedCornerShape(6.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = camera.groupName.ifBlank { "Casa" },
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFF1F5F9)
+                            text = camera.name.ifBlank { camera.groupName.ifBlank { "Cámara" } },
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     if (camera.autoRecordMode == com.frcam.app.data.AutoRecordMode.SCHEDULE) {

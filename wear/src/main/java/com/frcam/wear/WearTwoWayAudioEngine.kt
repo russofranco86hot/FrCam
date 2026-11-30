@@ -238,14 +238,70 @@ class WearHttpTalkSession private constructor(
 }
 
 /**
+ * Decodificador IMA-ADPCM (4-bit) para cámaras V380 legacy (0x16, 8 kHz mono).
+ */
+class WearImaAdpcmDecoder {
+    private var predictor: Int = 0
+    private var stepIndex: Int = 0
+
+    fun reset() {
+        predictor = 0
+        stepIndex = 0
+    }
+
+    private fun decodeNibble(code: Int): Short {
+        val step = STEP_TABLE[stepIndex]
+        var diff = step shr 3
+        if ((code and 4) != 0) diff += step
+        if ((code and 2) != 0) diff += step shr 1
+        if ((code and 1) != 0) diff += step shr 2
+        predictor = if ((code and 8) != 0) predictor - diff else predictor + diff
+        if (predictor > 32767) predictor = 32767
+        else if (predictor < -32768) predictor = -32768
+        stepIndex = (stepIndex + INDEX_TABLE[code and 0x0F]).coerceIn(0, 88)
+        return predictor.toShort()
+    }
+
+    fun decode(data: ByteArray, offset: Int, length: Int): ShortArray {
+        val count = min(length, data.size - offset).coerceAtLeast(0)
+        val out = ShortArray(count * 2)
+        var outIdx = 0
+        for (i in 0 until count) {
+            val b = data[offset + i].toInt() and 0xFF
+            out[outIdx++] = decodeNibble(b and 0x0F)
+            out[outIdx++] = decodeNibble((b ushr 4) and 0x0F)
+        }
+        return out
+    }
+
+    companion object {
+        private val INDEX_TABLE = intArrayOf(
+            -1, -1, -1, -1, 2, 4, 6, 8,
+            -1, -1, -1, -1, 2, 4, 6, 8
+        )
+        private val STEP_TABLE = intArrayOf(
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+            34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+            157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544,
+            598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+            2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+            6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+            18500, 20350, 22385, 24623, 27086, 29794, 32767
+        )
+    }
+}
+
+/**
  * Reproductor de audio del micrófono de la cámara en el parlante del reloj Wear OS
- * (ej. flujo G.711A de V380 Pro).
+ * (V380 Pro 0x1A G.711 A-law PCMA descifrado, V380 legacy 0x16 IMA-ADPCM, y Ring L16 PCM).
  */
 class WearCameraAudioPlayer(private val sampleRate: Int = 8000) {
 
     private var audioTrack: AudioTrack? = null
     private var isPlaying = false
+    @Volatile
     private var isMuted = true
+    private val imaDecoder = WearImaAdpcmDecoder()
 
     init {
         try {
@@ -253,7 +309,7 @@ class WearCameraAudioPlayer(private val sampleRate: Int = 8000) {
                 sampleRate,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(sampleRate * 2)
+            ).coerceAtLeast(sampleRate * 4)
 
             audioTrack = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -275,12 +331,17 @@ class WearCameraAudioPlayer(private val sampleRate: Int = 8000) {
         } catch (_: Exception) {}
     }
 
+    fun resetDecoderState() {
+        imaDecoder.reset()
+    }
+
     fun setMuted(muted: Boolean) {
         isMuted = muted
         try {
             if (muted) {
                 if (isPlaying) {
                     audioTrack?.pause()
+                    audioTrack?.flush()
                     isPlaying = false
                 }
             } else {
@@ -288,6 +349,26 @@ class WearCameraAudioPlayer(private val sampleRate: Int = 8000) {
                     audioTrack?.play()
                     isPlaying = true
                 }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun playV380AudioFrame(audioBytes: ByteArray, packetType: Byte) {
+        if (isMuted || audioTrack == null || audioBytes.isEmpty()) return
+        try {
+            if (!isPlaying && audioTrack?.state == AudioTrack.STATE_INITIALIZED) {
+                audioTrack?.play()
+                isPlaying = true
+            }
+
+            val pcm: ShortArray = when (packetType) {
+                0x1A.toByte() -> WearG711Utils.decodeAlawToPcm(audioBytes, 0, audioBytes.size)
+                0x16.toByte() -> imaDecoder.decode(audioBytes, 0, audioBytes.size)
+                else -> WearG711Utils.decodeAlawToPcm(audioBytes, 0, audioBytes.size)
+            }
+
+            if (pcm.isNotEmpty()) {
+                audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
             }
         } catch (_: Exception) {}
     }
@@ -301,8 +382,7 @@ class WearCameraAudioPlayer(private val sampleRate: Int = 8000) {
             }
 
             val pcm: ShortArray = if (isAlaw) {
-                val offset = if (audioBytes.size > 16 && (audioBytes[0].toInt() == 0 || audioBytes[1].toInt() == 0)) 4 else 0
-                WearG711Utils.decodeAlawToPcm(audioBytes, offset = offset)
+                WearG711Utils.decodeAlawToPcm(audioBytes, 0, audioBytes.size)
             } else {
                 val samples = ShortArray(audioBytes.size / 2)
                 for (i in samples.indices) {
@@ -311,7 +391,9 @@ class WearCameraAudioPlayer(private val sampleRate: Int = 8000) {
                 samples
             }
 
-            audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            if (pcm.isNotEmpty()) {
+                audioTrack?.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            }
         } catch (_: Exception) {}
     }
 

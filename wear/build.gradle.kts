@@ -15,8 +15,8 @@ android {
         applicationId = "com.frcam.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 36
-        versionName = "1.4.0"
+        versionCode = 38
+        versionName = "1.4.2"
 
         vectorDrawables.useSupportLibrary = true
     }
