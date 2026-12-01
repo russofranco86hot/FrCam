@@ -15,9 +15,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.frcam.app.BuildConfig
 import com.frcam.app.backup.TelegramBackupEngine
 import com.frcam.app.data.AppSettings
@@ -57,6 +60,20 @@ fun AppSettingsDialog(
     var bgSurveillance by remember { mutableStateOf(AppSettings.backgroundSurveillanceEnabled) }
     var nativeBridgeEnabled by remember { mutableStateOf(AppSettings.nativePushBridgeEnabled) }
     var hasNotifAccess by remember { mutableStateOf(CameraNotificationBridgeService.isNotificationAccessGranted(context)) }
+
+    // Al volver de la pantalla de Ajustes del sistema (donde se otorga el permiso de notificaciones)
+    // este diálogo sigue abierto y recupera el foco: refrescar el estado del permiso automáticamente
+    // en vez de dejar el aviso "Falta permiso" aunque el usuario ya lo haya concedido.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifAccess = CameraNotificationBridgeService.isNotificationAccessGranted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var pollIntervalSec by remember { mutableIntStateOf(AppSettings.backgroundPollIntervalSec) }
     var onlyWhenCharging by remember { mutableStateOf(AppSettings.surveillanceOnlyWhenCharging) }
     var survScheduleEnabled by remember { mutableStateOf(AppSettings.surveillanceScheduleEnabled) }
@@ -430,13 +447,13 @@ fun AppSettingsDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
-                                    text = "Puente V380 / Ring → Telegram (0% batería)",
+                                    text = "Puente de apps oficiales → Push/Telegram (0% batería)",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
                                     color = Color(0xFF34D399)
                                 )
                                 Text(
-                                    text = "Usa el sensor interno de la propia cámara (alertas push de V380 Pro / Ring) y las reenvía con captura a Telegram al instante, sin mantener FrCam activo ni generar alertas de batería en Samsung.",
+                                    text = "Usa el sensor interno de la propia cámara (alertas push de V380 Pro, Ring, EZVIZ, Hikvision, Tapo, Reolink, Dahua/Imou, Wyze, eufy, Xiaomi...) y las reenvía a Telegram y/o como notificación de FrCam al celular y al reloj, respetando lo que elegiste para cada cámara — sin mantener FrCam activo ni generar alertas de batería en Samsung.",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
