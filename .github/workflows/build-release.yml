@@ -50,9 +50,9 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p dist
-          find app/build/outputs/apk/release -name '*.apk' -exec cp {} dist/ \;
-          find wear/build/outputs/apk/release -name '*.apk' -exec cp {} dist/ \;
           V="${{ steps.version.outputs.name }}"
+          for f in app/build/outputs/apk/release/*.apk; do [ -f "$f" ] && cp "$f" "dist/FrCam-v$V-build${{ github.run_number }}.apk"; done
+          for f in wear/build/outputs/apk/release/*.apk; do [ -f "$f" ] && cp "$f" "dist/FrCam-Wear-v$V-build${{ github.run_number }}.apk"; done
           for f in app/build/outputs/bundle/release/*.aab; do [ -f "$f" ] && cp "$f" "dist/FrCam-app-v$V-release.aab"; done
           for f in wear/build/outputs/bundle/release/*.aab; do [ -f "$f" ] && cp "$f" "dist/FrCam-wear-v$V-release.aab"; done
           true
