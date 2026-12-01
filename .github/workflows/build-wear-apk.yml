@@ -1,6 +1,10 @@
 name: Build Wear OS APK
 
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
 
 permissions:
