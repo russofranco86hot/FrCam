@@ -12,3 +12,8 @@ local.properties
 .DS_Store
 *.log
 
+
+# Claves de firma: NUNCA versionar
+*.jks
+*.keystore
+keystore.properties
