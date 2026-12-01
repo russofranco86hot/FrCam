@@ -318,7 +318,10 @@ object CameraMediaEngine {
             .setContentText(notifText)
             .setLargeIcon(historyThumb)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            // CATEGORY_EVENT (no CATEGORY_ALARM): Android deja pasar "Alarmas" a través de No Molestar
+            // por defecto y sin que el usuario lo pida; con ALARM esta alerta de movimiento se saltaba
+            // No Molestar aunque estuviera activado. EVENT respeta No Molestar como cualquier otra app.
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 

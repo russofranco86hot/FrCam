@@ -52,7 +52,8 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p dist
-          find wear/build/outputs/apk/release -name '*.apk' -exec cp {} dist/ \;
+          V="${{ steps.version.outputs.name }}"
+          for f in wear/build/outputs/apk/release/*.apk; do [ -f "$f" ] && cp "$f" "dist/FrCam-Wear-v$V-build${{ github.run_number }}.apk"; done
           ls -la dist
 
       - name: Create GitHub release

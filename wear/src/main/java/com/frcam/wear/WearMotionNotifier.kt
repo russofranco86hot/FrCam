@@ -79,7 +79,9 @@ object WearMotionNotifier {
             .setContentTitle(title)
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            // CATEGORY_EVENT, no CATEGORY_ALARM: evita que esta alerta se salte "No Molestar" del reloj
+            // (Android deja pasar las alarmas por defecto, que no es lo que corresponde para un aviso de cámara).
+            .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             // Marca como notificación "local" propia del reloj (no un espejo del celular),
