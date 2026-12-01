@@ -14,6 +14,7 @@ import android.util.Log
 import com.frcam.app.backup.TelegramBackupEngine
 import com.frcam.app.data.AppSettings
 import com.frcam.app.data.CameraRepository
+import com.frcam.app.media.CameraMediaEngine
 import com.frcam.app.model.CameraBrand
 import com.frcam.app.model.CameraConfig
 import com.frcam.app.protocol.RingCloudClient
@@ -79,6 +80,15 @@ class CameraNotificationBridgeService : NotificationListenerService() {
                 p.contains("tplink") || p.contains("tapo") -> "TP-Link Tapo" to CameraBrand.TPLINK_TAPO
                 p.contains("v720") || p.contains("naxclow") -> "V720" to CameraBrand.V720_NAXCLOW
                 p.contains("eye4") || p.contains("vstarcam") -> "Eye4" to CameraBrand.EYE4_VSTARCAM
+                p.contains("reolink") -> "Reolink" to CameraBrand.REOLINK
+                // Wyze app (com.hualai) y eufy Security (com.oceanwing.battery.cam) no tienen el nombre
+                // de la marca en el paquete: hay que matchear por el nombre real del desarrollador.
+                p.contains("hualai") -> "Wyze" to CameraBrand.ONVIF_GENERIC
+                p.contains("oceanwing") -> "eufy Security" to CameraBrand.ONVIF_GENERIC
+                p.contains("amcrest") -> "Amcrest" to CameraBrand.DAHUA
+                // Familia Dahua OEM (com.mm.android.*): DMSS, gDMSS, iDMSS, Imou Life, Lechange, etc.
+                p.contains("mm.android") || p.contains("imou") || p.contains("dmss") -> "Dahua/Imou" to CameraBrand.DAHUA
+                p.contains("xiaomi.smarthome") || p.contains("mi.global.home") -> "Xiaomi Home" to CameraBrand.ONVIF_GENERIC
                 else -> null
             }
         }
@@ -135,7 +145,6 @@ class CameraNotificationBridgeService : NotificationListenerService() {
 
         AppSettings.init(applicationContext)
         if (!AppSettings.nativePushBridgeEnabled) return
-        if (AppSettings.telegramBotToken.isBlank() || AppSettings.telegramChatId.isBlank()) return
 
         val sourceInfo = detectSourceBrand(pkg) ?: return
         val (sourceAppName, brand) = sourceInfo
@@ -203,33 +212,66 @@ class CameraNotificationBridgeService : NotificationListenerService() {
                     }
                 }
 
-                val res = if (jpegBytes != null && jpegBytes.isNotEmpty()) {
-                    TelegramBackupEngine.sendMotionAlert(
-                        botToken = AppSettings.telegramBotToken,
-                        chatId = AppSettings.telegramChatId,
-                        cameraName = displayCamName,
-                        gifFile = null,
-                        snapshot = null,
-                        aiLabel = aiNote,
-                        timestampStr = timeStr,
-                        motionPercent = 0f,
-                        snapshotJpegBytes = jpegBytes
-                    )
-                } else {
-                    TelegramBackupEngine.sendTextAlert(
-                        botToken = AppSettings.telegramBotToken,
-                        chatId = AppSettings.telegramChatId,
-                        cameraName = displayCamName,
-                        sourceLabel = sourceAppName,
-                        detailText = detailText.ifBlank { title },
-                        timestampStr = timeStr
+                // Respeta el interruptor maestro de Telegram y, si la cámara fue identificada,
+                // también su interruptor propio de Telegram (independiente del aviso push).
+                val telegramReady = AppSettings.telegramEnabled &&
+                    AppSettings.telegramBotToken.isNotBlank() &&
+                    AppSettings.telegramChatId.isNotBlank()
+                val wantsTelegram = telegramReady && (matchedCamera?.notifyTelegramOnMotion ?: true)
+
+                if (wantsTelegram) {
+                    val res = if (jpegBytes != null && jpegBytes.isNotEmpty()) {
+                        TelegramBackupEngine.sendMotionAlert(
+                            botToken = AppSettings.telegramBotToken,
+                            chatId = AppSettings.telegramChatId,
+                            cameraName = displayCamName,
+                            gifFile = null,
+                            snapshot = null,
+                            aiLabel = aiNote,
+                            timestampStr = timeStr,
+                            motionPercent = 0f,
+                            snapshotJpegBytes = jpegBytes
+                        )
+                    } else {
+                        TelegramBackupEngine.sendTextAlert(
+                            botToken = AppSettings.telegramBotToken,
+                            chatId = AppSettings.telegramChatId,
+                            cameraName = displayCamName,
+                            sourceLabel = sourceAppName,
+                            detailText = detailText.ifBlank { title },
+                            timestampStr = timeStr
+                        )
+                    }
+                    res.fold(
+                        onSuccess = { Log.i(TAG, "✅ Alerta nativa de $displayCamName reenviada a Telegram") },
+                        onFailure = { Log.w(TAG, "❌ Error reenviando alerta nativa a Telegram: ${it.message}") }
                     )
                 }
 
-                res.fold(
-                    onSuccess = { Log.i(TAG, "✅ Alerta nativa de $displayCamName reenviada a Telegram") },
-                    onFailure = { Log.w(TAG, "❌ Error reenviando alerta nativa a Telegram: ${it.message}") }
-                )
+                // Si identificamos la cámara y tiene el aviso push activado, además mostrar la
+                // notificación propia de FrCam (celular + reloj) con la misma foto que ya tenemos
+                // en memoria — sin decodificar video ni mantener ningún bucle activo — y sumarla
+                // al historial de movimiento de la app, igual que una detección propia de FrCam.
+                if (matchedCamera != null && matchedCamera.notifyPushOnMotion && bestBitmap != null && !bestBitmap.isRecycled) {
+                    try {
+                        val pushBitmap = bestBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                        CameraMediaEngine.notifyMotionDetected(
+                            context = applicationContext,
+                            cameraId = matchedCamera.id,
+                            cameraName = displayCamName,
+                            motionPercent = 0f,
+                            rawBitmap = pushBitmap,
+                            burstFrames = listOf(pushBitmap),
+                            aiDetection = null,
+                            notifyPush = true,
+                            // Telegram ya se mandó (o se descartó) arriba con el formato propio del puente;
+                            // no duplicar el envío desde notifyMotionDetected.
+                            notifyTelegram = false
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "No se pudo mostrar la notificación push desde el puente: ${e.message}")
+                    }
+                }
 
                 if (freshBitmap != null && !freshBitmap.isRecycled) {
                     runCatching { freshBitmap.recycle() }
