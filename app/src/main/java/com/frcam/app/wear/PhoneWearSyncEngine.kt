@@ -492,16 +492,23 @@ object PhoneWearSyncEngine {
         Wearable.getMessageClient(context).removeListener(listener)
     }
 
+    const val MOTION_ALERT_PATH = "/frcam/motion_alert"
+
     /**
-     * Envía un aviso de movimiento inmediato hacia el reloj Wear OS conectado
-     * para que vibre en la muñeca y alerte al usuario.
+     * Envía un aviso de movimiento inmediato hacia el reloj Wear OS conectado para que
+     * vibre en la muñeca y muestre una notificación CON LA FOTO del movimiento (no solo texto):
+     * 1. MessageClient directo (baja latencia, solo texto) para que el reloj vibre al instante.
+     * 2. DataClient con un Asset JPEG de la foto del movimiento, que el reloj usa para construir
+     *    la notificación con imagen (BigPictureStyle) apenas lo recibe.
      */
     fun notifyMotionEventToWatch(
         context: Context,
+        cameraId: String,
         cameraName: String,
         timeStr: String,
         aiLabel: String?,
-        motionScore: Float
+        motionScore: Float,
+        snapshot: android.graphics.Bitmap? = null
     ) {
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -510,16 +517,44 @@ object PhoneWearSyncEngine {
                 if (nodes.isEmpty()) return@launch
 
                 val alertJson = org.json.JSONObject().apply {
+                    put("camera_id", cameraId)
                     put("camera_name", cameraName)
                     put("time", timeStr)
                     put("ai_label", aiLabel ?: "")
                     put("score", motionScore.toInt())
                 }.toString()
 
+                // 1. Aviso de texto inmediato: hace vibrar el reloj sin esperar la imagen
                 val bytes = alertJson.toByteArray(Charsets.UTF_8)
                 val messageClient = Wearable.getMessageClient(context)
                 for (node in nodes) {
-                    messageClient.sendMessage(node.id, "/frcam/motion_alert", bytes)
+                    try {
+                        messageClient.sendMessage(node.id, MOTION_ALERT_PATH, bytes)
+                    } catch (_: Exception) {}
+                }
+
+                // 2. Foto del movimiento vía Data Layer Asset: el reloj la muestra en la notificación
+                if (snapshot != null && !snapshot.isRecycled) {
+                    try {
+                        val baos = java.io.ByteArrayOutputStream()
+                        snapshot.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, baos)
+                        val jpegBytes = baos.toByteArray()
+                        val asset = com.google.android.gms.wearable.Asset.createFromBytes(jpegBytes)
+                        val dataMap = PutDataMapRequest.create(MOTION_ALERT_PATH).apply {
+                            dataMap.putString("camera_id", cameraId)
+                            dataMap.putString("camera_name", cameraName)
+                            dataMap.putString("time", timeStr)
+                            dataMap.putString("ai_label", aiLabel ?: "")
+                            dataMap.putInt("score", motionScore.toInt())
+                            dataMap.putAsset("snapshot", asset)
+                            dataMap.putLong("timestamp", System.currentTimeMillis())
+                        }
+                        val putReq = dataMap.asPutDataRequest().setUrgent()
+                        Wearable.getDataClient(context).putDataItem(putReq).await()
+                        Log.d(TAG, "Foto de movimiento enviada al reloj ($cameraName, ${jpegBytes.size} bytes)")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "No se pudo enviar la foto de movimiento al reloj: ${e.message}")
+                    }
                 }
             } catch (_: Exception) {}
         }

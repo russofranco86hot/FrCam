@@ -305,6 +305,10 @@ data class CameraConfig(
     val invertTilt: Boolean = false,
     val audioMutedByDefault: Boolean = true,
     val motionDetectionEnabled: Boolean = false,
+    /** Notificación push al celular/reloj cuando esta cámara detecta movimiento (independiente de Telegram). */
+    val notifyPushOnMotion: Boolean = true,
+    /** Envío a Telegram del GIF/video de movimiento de esta cámara (independiente de la notificación push). */
+    val notifyTelegramOnMotion: Boolean = true,
     val voicePromptsEnabled: Boolean = true,
     val motionTrackingEnabled: Boolean = false,
     val ptzPatrolEnabled: Boolean = false,

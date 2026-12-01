@@ -399,7 +399,9 @@ fun UniversalCameraPlayer(
                                         motionPercent = pct,
                                         rawBitmap = triggerFrame,
                                         burstFrames = burstList,
-                                        aiDetection = aiResult
+                                        aiDetection = aiResult,
+                                        notifyPush = camera.notifyPushOnMotion,
+                                        notifyTelegram = camera.notifyTelegramOnMotion
                                     )
                                 } finally {
                                     burstList.forEach { bmp ->

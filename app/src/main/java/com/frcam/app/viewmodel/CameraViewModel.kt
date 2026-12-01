@@ -490,6 +490,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Activa/desactiva, de forma independiente del envío a Telegram, la notificación push (celular + reloj) de esta cámara. */
+    fun toggleNotifyPush(cameraId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val list = cameras.value.map { cam ->
+                if (cam.id == cameraId) cam.copy(notifyPushOnMotion = enabled) else cam
+            }
+            repository.saveCameras(list)
+        }
+    }
+
+    /** Activa/desactiva, de forma independiente de la notificación push, el envío a Telegram de esta cámara. */
+    fun toggleNotifyTelegram(cameraId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val list = cameras.value.map { cam ->
+                if (cam.id == cameraId) cam.copy(notifyTelegramOnMotion = enabled) else cam
+            }
+            repository.saveCameras(list)
+        }
+    }
+
     fun toggleLiveDashboard(camera: CameraConfig, active: Boolean) {
         viewModelScope.launch {
             repository.toggleLiveInDashboard(camera.id, active, cameras.value)
