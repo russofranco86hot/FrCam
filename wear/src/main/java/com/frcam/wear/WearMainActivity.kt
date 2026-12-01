@@ -1,9 +1,11 @@
 package com.frcam.wear
 
+import android.Manifest
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.widget.Toast
@@ -63,10 +65,27 @@ class WearMainActivity : ComponentActivity(), MessageClient.OnMessageReceivedLis
         private const val LAN_SYNC_PORT = 49880
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) {}
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         WearCameraStorage.init(this)
+        WearMotionNotifier.ensureChannel(this)
+
+        // Pedir permiso de notificaciones apenas se abre: sin esto el reloj no puede avisar
+        // del movimiento aunque el celular ya se lo haya enviado.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
 
         // Sincronizar inmediatamente al abrir si no hay cámaras
         if (WearCameraStorage.cameras.value.isEmpty()) {

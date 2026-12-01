@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
@@ -1551,6 +1552,33 @@ private fun CameraGridTile(
                             tint = if (camera.motionDetectionEnabled) Color(0xFFF59E0B) else Color(0xFF64748B),
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+
+                    // Con la vigilancia activa, dos interruptores rápidos e independientes entre sí:
+                    // aviso push (celular + reloj) y envío a Telegram. Uno puede estar prendido sin el otro.
+                    if (camera.motionDetectionEnabled && onUpdateCamera != null) {
+                        IconButton(
+                            onClick = { onUpdateCamera(camera.copy(notifyPushOnMotion = !camera.notifyPushOnMotion)) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Watch,
+                                contentDescription = if (camera.notifyPushOnMotion) "Desactivar aviso al celular y reloj" else "Activar aviso al celular y reloj",
+                                tint = if (camera.notifyPushOnMotion) Color(0xFF34D399) else Color(0xFF64748B),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onUpdateCamera(camera.copy(notifyTelegramOnMotion = !camera.notifyTelegramOnMotion)) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = if (camera.notifyTelegramOnMotion) "Desactivar envío a Telegram" else "Activar envío a Telegram",
+                                tint = if (camera.notifyTelegramOnMotion) Color(0xFF38BDF8) else Color(0xFF64748B),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
 
                     if (!isCompact) {

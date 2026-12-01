@@ -381,6 +381,18 @@ private fun ModesTab(camera: CameraConfig, onUpdateCamera: (CameraConfig) -> Uni
             onChange = { onUpdateCamera(camera.copy(motionDetectionEnabled = it)) }
         )
         ModeSwitch(
+            title = "   ↳ Avisar al celular y al reloj",
+            subtitle = "Notificación push con el GIF/foto del movimiento, también en Wear OS. Independiente de Telegram.",
+            checked = camera.notifyPushOnMotion,
+            onChange = { onUpdateCamera(camera.copy(notifyPushOnMotion = it)) }
+        )
+        ModeSwitch(
+            title = "   ↳ Enviar a Telegram",
+            subtitle = "Manda el GIF/video con audio a tu Telegram. Independiente de la notificación push.",
+            checked = camera.notifyTelegramOnMotion,
+            onChange = { onUpdateCamera(camera.copy(notifyTelegramOnMotion = it)) }
+        )
+        ModeSwitch(
             title = "Audio silenciado al abrir",
             subtitle = "Al abrir la cámara el sonido empieza apagado; se activa con el botón del parlante.",
             checked = camera.audioMutedByDefault,

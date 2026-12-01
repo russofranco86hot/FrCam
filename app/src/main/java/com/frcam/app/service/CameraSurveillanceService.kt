@@ -302,7 +302,9 @@ class CameraSurveillanceService : Service() {
                                     motionPercent = 25.0f,
                                     rawBitmap = snap,
                                     burstFrames = listOf(snap),
-                                    aiDetection = aiResult
+                                    aiDetection = aiResult,
+                                    notifyPush = camera.notifyPushOnMotion,
+                                    notifyTelegram = camera.notifyTelegramOnMotion
                                 )
                             } finally {
                                 if (!snap.isRecycled) runCatching { snap.recycle() }
@@ -394,7 +396,9 @@ class CameraSurveillanceService : Service() {
                     motionPercent = result.percent,
                     rawBitmap = sampleBitmap,
                     burstFrames = burst,
-                    aiDetection = aiResult
+                    aiDetection = aiResult,
+                    notifyPush = camera.notifyPushOnMotion,
+                    notifyTelegram = camera.notifyTelegramOnMotion
                 )
             } finally {
                 burst.forEach { bmp ->

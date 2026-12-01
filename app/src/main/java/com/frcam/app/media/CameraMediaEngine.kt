@@ -215,7 +215,11 @@ object CameraMediaEngine {
         motionPercent: Float,
         rawBitmap: Bitmap,
         burstFrames: List<Bitmap> = emptyList(),
-        aiDetection: AiDetection? = null
+        aiDetection: AiDetection? = null,
+        /** Notificación push (celular + reloj) para esta cámara. Independiente de [notifyTelegram]. */
+        notifyPush: Boolean = true,
+        /** Envío a Telegram para esta cámara. Independiente de [notifyPush]. */
+        notifyTelegram: Boolean = true
     ) {
         AppSettings.init(context)
         if (com.frcam.app.service.CameraSurveillanceService.isSnoozed(cameraId)) {
@@ -428,7 +432,9 @@ object CameraMediaEngine {
             snoozePending
         )
 
-        if (canPostNotification) {
+        if (!notifyPush) {
+            Log.i("CameraMediaEngine", "Notificación push desactivada para esta cámara ($cameraName): se omite.")
+        } else if (canPostNotification) {
             try {
                 NotificationManagerCompat.from(context).notify(notifId, builder.build())
             } catch (e: Exception) {
@@ -458,8 +464,8 @@ object CameraMediaEngine {
             }
         }
 
-        // Respaldo Automático a Telegram si está configurado (SIEMPRE se ejecuta sin importar notificaciones locales)
-        if (AppSettings.telegramEnabled && AppSettings.telegramBotToken.isNotBlank() && AppSettings.telegramChatId.isNotBlank()) {
+        // Respaldo Automático a Telegram si está configurado para esta cámara (independiente de la notificación push)
+        if (notifyTelegram && AppSettings.telegramEnabled && AppSettings.telegramBotToken.isNotBlank() && AppSettings.telegramChatId.isNotBlank()) {
             val appCtx = context.applicationContext
             telegramScope.launch {
                 Log.i("CameraMediaEngine", "Enviando alerta de movimiento y GIF animado a Telegram...")
@@ -485,14 +491,18 @@ object CameraMediaEngine {
             telegramScope.launch { cleanupOldCacheFiles(appCtx) }
         }
 
-        // Aviso en la muñeca al reloj Wear OS
-        com.frcam.app.wear.PhoneWearSyncEngine.notifyMotionEventToWatch(
-            context = context,
-            cameraName = cameraName,
-            timeStr = timeStr,
-            aiLabel = aiBadge,
-            motionScore = motionPercent
-        )
+        // Aviso en la muñeca al reloj Wear OS, con la foto del movimiento (no solo texto) — solo si el push está activo para esta cámara
+        if (notifyPush) {
+            com.frcam.app.wear.PhoneWearSyncEngine.notifyMotionEventToWatch(
+                context = context,
+                cameraId = cameraId,
+                cameraName = cameraName,
+                timeStr = timeStr,
+                aiLabel = aiBadge,
+                motionScore = motionPercent,
+                snapshot = historyThumb
+            )
+        }
     }
 
     private fun pickEvenly(frames: List<Bitmap>, count: Int): List<Bitmap> {
