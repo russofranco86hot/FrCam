@@ -375,22 +375,34 @@ private fun ModesTab(camera: CameraConfig, onUpdateCamera: (CameraConfig) -> Uni
             onChange = { onUpdateCamera(camera.copy(liveInDashboard = it)) }
         )
         ModeSwitch(
-            title = "Notificaciones de movimiento",
-            subtitle = "Envía alerta con GIF animado. Funciona con o sin vista previa.",
+            title = "Vigilar movimiento (consume batería/datos)",
+            subtitle = "El celular lee el video de esta cámara para detectar movimiento. Esto es lo que gasta " +
+                "batería y datos, sin importar a dónde avisés abajo: para avisar por cualquiera de los dos " +
+                "medios de abajo, esto tiene que estar prendido.",
             checked = camera.motionDetectionEnabled,
             onChange = { onUpdateCamera(camera.copy(motionDetectionEnabled = it)) }
         )
         ModeSwitch(
             title = "   ↳ Avisar al celular y al reloj",
-            subtitle = "Notificación push con el GIF/foto del movimiento, también en Wear OS. Independiente de Telegram.",
+            subtitle = "Notificación push con el GIF/foto del movimiento, también en Wear OS. Se puede apagar y " +
+                "dejar prendido solo Telegram abajo, pero NO ahorra batería: el celular sigue vigilando igual.",
             checked = camera.notifyPushOnMotion,
             onChange = { onUpdateCamera(camera.copy(notifyPushOnMotion = it)) }
         )
         ModeSwitch(
             title = "   ↳ Enviar a Telegram",
-            subtitle = "Manda el GIF/video con audio a tu Telegram. Independiente de la notificación push.",
+            subtitle = "Manda el GIF/video con audio a tu Telegram. Se puede dejar esta sola prendida y apagar " +
+                "el aviso de arriba, pero tampoco ahorra batería por sí sola (ver nota abajo).",
             checked = camera.notifyTelegramOnMotion,
             onChange = { onUpdateCamera(camera.copy(notifyTelegramOnMotion = it)) }
+        )
+        Text(
+            text = "💡 Para vigilar gastando ~0% batería/datos: activá el \"Modo Puente\" en Ajustes → " +
+                "Vigilancia (usa el aviso que ya manda la app oficial de la cámara en vez de que FrCam " +
+                "mire el video). Si no, estos interruptores solo eligen A DÓNDE llega el aviso, no cuánto gasta.",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp)
         )
         ModeSwitch(
             title = "Audio silenciado al abrir",
