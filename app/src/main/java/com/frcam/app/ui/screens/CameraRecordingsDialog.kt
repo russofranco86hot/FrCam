@@ -63,7 +63,7 @@ fun CameraRecordingsDialog(
         coroutineScope.launch {
             try {
                 val nowSec = System.currentTimeMillis() / 1000L
-                val startTime = nowSec - 86400L * 3 // Últimos 3 días
+                val startTime = nowSec - 86400L * 7 // Últimos 7 días (incluye intento en relevo de nube V380)
                 val items = withContext(Dispatchers.IO) {
                     if (camera.isV380NativeProtocol()) {
                         V380NativeProtocol.searchRecordedFiles(
@@ -213,8 +213,10 @@ fun CameraRecordingsDialog(
                                 fontSize = 14.sp
                             )
                             Text(
-                                text = if (selectedFilterOnlyMotion) {
-                                    "No hay eventos de movimiento detectados recientemente. Comprueba que la detección de movimiento esté activada."
+                                text = if (camera.isV380NativeProtocol()) {
+                                    "Esta cámara no está grabando en MicroSD y el historial de la nube V380 (fotos de días pasados que ves en la app oficial) está detrás de su suscripción paga: su servidor no lo expone gratis, así que FrCam no puede listarlo.\n\nLo que SÍ queda guardado gratis es cada movimiento que FrCam detecta o intercepta de la app oficial: lo ves en \"Galería de Eventos\" (campana del inicio), con foto, fecha/hora y envío a Telegram."
+                                } else if (selectedFilterOnlyMotion) {
+                                    "No hay eventos de movimiento detectados recientemente. Comprueba que la detección de movimiento esté activada. Las capturas propias de FrCam quedan en \"Galería de Eventos\"."
                                 } else {
                                     "No hay archivos en la tarjeta MicroSD o almacenamiento local."
                                 },

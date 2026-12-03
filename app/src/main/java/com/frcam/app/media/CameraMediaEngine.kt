@@ -219,7 +219,9 @@ object CameraMediaEngine {
         /** Notificación push (celular + reloj) para esta cámara. Independiente de [notifyTelegram]. */
         notifyPush: Boolean = true,
         /** Envío a Telegram para esta cámara. Independiente de [notifyPush]. */
-        notifyTelegram: Boolean = true
+        notifyTelegram: Boolean = true,
+        /** Origen del evento para el historial persistente: "local" o "bridge". */
+        eventSource: String = "local"
     ) {
         AppSettings.init(context)
         if (com.frcam.app.service.CameraSurveillanceService.isSnoozed(cameraId)) {
@@ -279,6 +281,24 @@ object CameraMediaEngine {
             aiLabel = aiBadge
         )
         _motionEvents.value = (listOf(event) + _motionEvents.value).take(12)
+
+        // Historial persistente (sobrevive al reinicio y alimenta la Galería de Eventos).
+        // Reutiliza el JPEG ya comprimido para Telegram cuando existe, para no recomprimir.
+        try {
+            com.frcam.app.data.MotionEventStore.record(
+                context = context.applicationContext,
+                cameraId = cameraId,
+                cameraName = cameraName,
+                timestampMs = nowMs,
+                snapshotJpeg = telegramJpegBytes,
+                snapshotBitmap = historyThumb,
+                aiCategory = (aiDetection?.category ?: AiCategory.GENERAL).name,
+                aiLabel = aiBadge,
+                motionScorePercent = motionPercent,
+                gifPath = gifFile?.absolutePath,
+                source = eventSource
+            )
+        } catch (_: Exception) {}
 
         val canPostNotification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED

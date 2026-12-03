@@ -14,6 +14,7 @@ import android.util.Log
 import com.frcam.app.backup.TelegramBackupEngine
 import com.frcam.app.data.AppSettings
 import com.frcam.app.data.CameraRepository
+import com.frcam.app.data.MotionEventStore
 import com.frcam.app.media.CameraMediaEngine
 import com.frcam.app.model.CameraBrand
 import com.frcam.app.model.CameraConfig
@@ -255,6 +256,7 @@ class CameraNotificationBridgeService : NotificationListenerService() {
                 if (matchedCamera != null && matchedCamera.notifyPushOnMotion && bestBitmap != null && !bestBitmap.isRecycled) {
                     try {
                         val pushBitmap = bestBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                        // notifyMotionDetected ya persiste el evento en la Galería (con source="bridge").
                         CameraMediaEngine.notifyMotionDetected(
                             context = applicationContext,
                             cameraId = matchedCamera.id,
@@ -266,10 +268,31 @@ class CameraNotificationBridgeService : NotificationListenerService() {
                             notifyPush = true,
                             // Telegram ya se mandó (o se descartó) arriba con el formato propio del puente;
                             // no duplicar el envío desde notifyMotionDetected.
-                            notifyTelegram = false
+                            notifyTelegram = false,
+                            eventSource = "bridge"
                         )
                     } catch (e: Exception) {
                         Log.w(TAG, "No se pudo mostrar la notificación push desde el puente: ${e.message}")
+                    }
+                } else if (bestBitmap != null && !bestBitmap.isRecycled) {
+                    // El push está apagado para esta cámara, o no pudimos identificar a cuál pertenece:
+                    // igual guardamos la captura en la Galería de Eventos para que quede el historial.
+                    try {
+                        MotionEventStore.record(
+                            context = applicationContext,
+                            cameraId = matchedCamera?.id ?: "bridge_${brand?.name ?: "cam"}",
+                            cameraName = displayCamName,
+                            timestampMs = now,
+                            snapshotJpeg = jpegBytes,
+                            snapshotBitmap = bestBitmap,
+                            aiCategory = "GENERAL",
+                            aiLabel = "📡 ${sourceAppName}",
+                            motionScorePercent = 0f,
+                            gifPath = null,
+                            source = "bridge"
+                        )
+                    } catch (e: Exception) {
+                        Log.w(TAG, "No se pudo guardar el evento del puente en la Galería: ${e.message}")
                     }
                 }
 

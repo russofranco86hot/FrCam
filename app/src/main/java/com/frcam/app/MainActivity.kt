@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         AppSettings.init(this)
+        com.frcam.app.data.MotionEventStore.init(this)
         lifecycleScope.launch(Dispatchers.IO) {
             CameraMediaEngine.cleanupOldCacheFiles(applicationContext)
         }
@@ -506,8 +507,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (showMotionHistoryDialog) {
-                    MotionEventsHistoryDialog(
-                        events = motionEvents,
+                    com.frcam.app.ui.screens.EventsGalleryDialog(
                         onDismiss = { showMotionHistoryDialog = false },
                         onSelectCamera = { camId: String ->
                             viewModel.selectCamera(camId)
