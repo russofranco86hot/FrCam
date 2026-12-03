@@ -493,13 +493,16 @@ object PhoneWearSyncEngine {
     }
 
     const val MOTION_ALERT_PATH = "/frcam/motion_alert"
+    /** Mensaje combinado (metadatos JSON + JPEG) en un solo payload: entrega fiable e inmediata de la foto. */
+    const val MOTION_ALERT_IMG_PATH = "/frcam/motion_alert_img"
 
     /**
-     * Envía un aviso de movimiento inmediato hacia el reloj Wear OS conectado para que
-     * vibre en la muñeca y muestre una notificación CON LA FOTO del movimiento (no solo texto):
-     * 1. MessageClient directo (baja latencia, solo texto) para que el reloj vibre al instante.
-     * 2. DataClient con un Asset JPEG de la foto del movimiento, que el reloj usa para construir
-     *    la notificación con imagen (BigPictureStyle) apenas lo recibe.
+     * Envía un aviso de movimiento hacia el reloj Wear OS conectado para que vibre en la muñeca
+     * y muestre la notificación CON LA FOTO del movimiento cuando hay captura disponible.
+     *
+     * - Con foto: un único mensaje MessageClient que lleva metadatos + JPEG juntos (fiable, sin
+     *   carrera texto/imagen) y, como respaldo, el Asset por Data Layer.
+     * - Sin foto: solo el aviso de texto.
      */
     fun notifyMotionEventToWatch(
         context: Context,
@@ -523,22 +526,38 @@ object PhoneWearSyncEngine {
                     put("ai_label", aiLabel ?: "")
                     put("score", motionScore.toInt())
                 }.toString()
-
-                // 1. Aviso de texto inmediato: hace vibrar el reloj sin esperar la imagen
-                val bytes = alertJson.toByteArray(Charsets.UTF_8)
+                val jsonBytes = alertJson.toByteArray(Charsets.UTF_8)
                 val messageClient = Wearable.getMessageClient(context)
-                for (node in nodes) {
-                    try {
-                        messageClient.sendMessage(node.id, MOTION_ALERT_PATH, bytes)
-                    } catch (_: Exception) {}
-                }
 
-                // 2. Foto del movimiento vía Data Layer Asset: el reloj la muestra en la notificación
-                if (snapshot != null && !snapshot.isRecycled) {
+                // Preparar JPEG (reducido para quedar muy por debajo del límite de 100 KB de MessageClient).
+                val jpegBytes: ByteArray? = if (snapshot != null && !snapshot.isRecycled) {
                     try {
+                        val scaled = if (snapshot.width > 360) {
+                            val h = (snapshot.height * 360f / snapshot.width).toInt().coerceAtLeast(1)
+                            android.graphics.Bitmap.createScaledBitmap(snapshot, 360, h, true)
+                        } else snapshot
                         val baos = java.io.ByteArrayOutputStream()
-                        snapshot.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, baos)
-                        val jpegBytes = baos.toByteArray()
+                        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 75, baos)
+                        if (scaled !== snapshot && !scaled.isRecycled) scaled.recycle()
+                        baos.toByteArray()
+                    } catch (_: Exception) { null }
+                } else null
+
+                if (jpegBytes != null && jpegBytes.size < 90_000) {
+                    // Payload: [4 bytes len(json) big-endian][json][jpeg]
+                    val payload = java.io.ByteArrayOutputStream(4 + jsonBytes.size + jpegBytes.size).apply {
+                        write((jsonBytes.size ushr 24) and 0xFF)
+                        write((jsonBytes.size ushr 16) and 0xFF)
+                        write((jsonBytes.size ushr 8) and 0xFF)
+                        write(jsonBytes.size and 0xFF)
+                        write(jsonBytes)
+                        write(jpegBytes)
+                    }.toByteArray()
+                    for (node in nodes) {
+                        try { messageClient.sendMessage(node.id, MOTION_ALERT_IMG_PATH, payload) } catch (_: Exception) {}
+                    }
+                    // Respaldo por Data Layer Asset (misma notificación en el reloj, idempotente).
+                    try {
                         val asset = com.google.android.gms.wearable.Asset.createFromBytes(jpegBytes)
                         val dataMap = PutDataMapRequest.create(MOTION_ALERT_PATH).apply {
                             dataMap.putString("camera_id", cameraId)
@@ -549,11 +568,13 @@ object PhoneWearSyncEngine {
                             dataMap.putAsset("snapshot", asset)
                             dataMap.putLong("timestamp", System.currentTimeMillis())
                         }
-                        val putReq = dataMap.asPutDataRequest().setUrgent()
-                        Wearable.getDataClient(context).putDataItem(putReq).await()
-                        Log.d(TAG, "Foto de movimiento enviada al reloj ($cameraName, ${jpegBytes.size} bytes)")
-                    } catch (e: Exception) {
-                        Log.w(TAG, "No se pudo enviar la foto de movimiento al reloj: ${e.message}")
+                        Wearable.getDataClient(context).putDataItem(dataMap.asPutDataRequest().setUrgent()).await()
+                    } catch (_: Exception) {}
+                    Log.d(TAG, "Foto de movimiento enviada al reloj ($cameraName, ${jpegBytes.size} bytes)")
+                } else {
+                    // Sin foto (o demasiado grande): solo aviso de texto.
+                    for (node in nodes) {
+                        try { messageClient.sendMessage(node.id, MOTION_ALERT_PATH, jsonBytes) } catch (_: Exception) {}
                     }
                 }
             } catch (_: Exception) {}

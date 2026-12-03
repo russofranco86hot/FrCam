@@ -23,6 +23,7 @@ class WearCameraSyncService : WearableListenerService() {
         private const val TAG = "WearSyncService"
         private const val CAMERAS_PATH = "/frcam/cameras"
         private const val MOTION_ALERT_PATH = "/frcam/motion_alert"
+        private const val MOTION_ALERT_IMG_PATH = "/frcam/motion_alert_img"
     }
 
     private val serviceScope = CoroutineScope(Dispatchers.IO)
@@ -118,6 +119,36 @@ class WearCameraSyncService : WearableListenerService() {
                     )
                 } catch (e: Exception) {
                     Log.e(TAG, "Error procesando MessageEvent de alerta de movimiento", e)
+                }
+            }
+            MOTION_ALERT_IMG_PATH -> {
+                // Mensaje combinado: [4 bytes len(json)][json][jpeg]. Lleva la foto en el mismo
+                // payload, así el reloj muestra la notificación CON imagen de una sola vez.
+                try {
+                    val data = messageEvent.data
+                    if (data.size < 5) return
+                    val jsonLen = ((data[0].toInt() and 0xFF) shl 24) or
+                        ((data[1].toInt() and 0xFF) shl 16) or
+                        ((data[2].toInt() and 0xFF) shl 8) or
+                        (data[3].toInt() and 0xFF)
+                    if (jsonLen <= 0 || 4 + jsonLen > data.size) return
+                    val obj = JSONObject(String(data, 4, jsonLen, Charsets.UTF_8))
+                    val jpegOffset = 4 + jsonLen
+                    val bmp = if (jpegOffset < data.size) {
+                        android.graphics.BitmapFactory.decodeByteArray(data, jpegOffset, data.size - jpegOffset)
+                    } else null
+                    val cameraId = obj.optString("camera_id").ifBlank { obj.optString("camera_name") }
+                    WearMotionNotifier.showMotionNotification(
+                        context = applicationContext,
+                        cameraId = cameraId,
+                        cameraName = obj.optString("camera_name").ifBlank { "Cámara" },
+                        timeStr = obj.optString("time"),
+                        aiLabel = obj.optString("ai_label").ifBlank { null },
+                        score = obj.optInt("score", 0),
+                        snapshot = bmp
+                    )
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error procesando foto de movimiento en reloj", e)
                 }
             }
         }

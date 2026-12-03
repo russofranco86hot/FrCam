@@ -82,8 +82,34 @@ fun CameraRecordingsDialog(
                         )
                     }
                 }
-                allEvents = items
-                statusMessage = if (items.isEmpty()) "Sin grabaciones registradas en este período" else null
+                // Sumar las capturas propias de FrCam (Galería de Eventos) para esta cámara:
+                // así este listado no aparece vacío cuando la SD/nube no tiene nada pero FrCam
+                // sí registró movimientos. Cada captura puede abrirse (foto o GIF) y enviarse a Telegram.
+                val galleryItems = com.frcam.app.data.MotionEventStore.events.value
+                    .filter { it.cameraId == camera.id }
+                    .map { ev ->
+                        val hasGif = ev.gifPath != null
+                        CameraRecordingEvent(
+                            id = "gal_${ev.id}",
+                            cameraId = ev.cameraId,
+                            cameraName = ev.cameraName,
+                            fileName = java.io.File(ev.snapshotPath).name,
+                            startTimeSec = ev.timestampMs / 1000L,
+                            endTimeSec = ev.timestampMs / 1000L + (if (hasGif) 6L else 0L),
+                            durationSeconds = if (hasGif) 6 else 0,
+                            formattedDate = ev.formattedDate,
+                            formattedTime = ev.formattedTime,
+                            isMotionAlarm = true,
+                            eventLabel = if (ev.source == "bridge") "📡 Captura (Puente)" else if (hasGif) "📸 Captura FrCam (GIF)" else "📸 Captura FrCam",
+                            sizeBytes = runCatching { java.io.File(ev.snapshotPath).length() }.getOrDefault(0L),
+                            localFilePath = ev.gifPath ?: ev.snapshotPath,
+                            isCloudEvent = false
+                        )
+                    }
+                allEvents = (items + galleryItems)
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.startTimeSec }
+                statusMessage = if (allEvents.isEmpty()) "Sin grabaciones registradas en este período" else null
             } catch (e: Exception) {
                 statusMessage = "Error consultando grabaciones: ${e.message}"
             } finally {
@@ -380,7 +406,13 @@ private fun playRecording(context: Context, event: CameraRecordingEvent) {
         if (file.exists()) {
             try {
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                val mime = if (file.name.endsWith(".gif", ignoreCase = true)) "image/gif" else "video/mp4"
+                val mime = when {
+                    file.name.endsWith(".gif", ignoreCase = true) -> "image/gif"
+                    file.name.endsWith(".jpg", ignoreCase = true) ||
+                        file.name.endsWith(".jpeg", ignoreCase = true) ||
+                        file.name.endsWith(".png", ignoreCase = true) -> "image/*"
+                    else -> "video/mp4"
+                }
                 val intent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, mime)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

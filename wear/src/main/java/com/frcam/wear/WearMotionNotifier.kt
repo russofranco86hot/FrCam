@@ -96,6 +96,12 @@ object WearMotionNotifier {
                     .bigLargeIcon(null as Bitmap?)
                     .setSummaryText(text)
             )
+            // En Wear OS la foto se ve a pantalla completa detrás de la notificación con
+            // WearableExtender.setBackground (BigPictureStyle es patrón de teléfono y no se
+            // renderiza igual en el reloj).
+            builder.extend(
+                NotificationCompat.WearableExtender().setBackground(snapshot)
+            )
         }
 
         try {
