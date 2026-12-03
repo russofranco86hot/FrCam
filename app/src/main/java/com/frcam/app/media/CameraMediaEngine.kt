@@ -190,9 +190,12 @@ object CameraMediaEngine {
             val encoder = AnimatedGifEncoder()
             encoder.start(fos)
             encoder.setRepeat(0)
-            encoder.setDelay(220) // ~4.5 FPS reproducción fluida del movimiento
+            encoder.setDelay(200) // ~5 FPS reproducción fluida del movimiento
+            encoder.setQuality(1) // mejor cuantización de color (NeuQuant sample=1)
             for (f in nonBlackFrames) {
-                val scaled = Bitmap.createScaledBitmap(f, 320, 180, true)
+                // Mayor resolución (480x270 en vez de 320x180) = GIF bastante más nítido.
+                // El origen se captura a 640x360; escalamos a 480x270 para balancear nitidez y tamaño.
+                val scaled = Bitmap.createScaledBitmap(f, 480, 270, true)
                 encoder.addFrame(scaled)
                 if (scaled !== f) scaled.recycle()
             }

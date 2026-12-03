@@ -24,9 +24,16 @@ class AnimatedGifEncoder {
     private var usedEntry = BooleanArray(256)
     private var palSize: Int = 7 // color table size (1 << (palSize + 1)) = 256
     private var firstFrame: Boolean = true
+    /** Factor de muestreo NeuQuant: 1 = máxima calidad (más lento), 10 = rápido/baja calidad. */
+    private var sample: Int = 10
 
     fun setDelay(ms: Int) {
         delayMs = (ms / 10).coerceAtLeast(2) * 10
+    }
+
+    /** 1 = mejor calidad de color (más lento), 10 = rápido. Llamar antes de los addFrame. */
+    fun setQuality(q: Int) {
+        sample = q.coerceIn(1, 20)
     }
 
     fun setRepeat(iter: Int) {
@@ -122,7 +129,7 @@ class AnimatedGifEncoder {
     private fun analyzePixels() {
         val nPix = pixels!!.size / 3
         indexedPixels = ByteArray(nPix)
-        val nq = NeuQuant(pixels!!, pixels!!.size, 10)
+        val nq = NeuQuant(pixels!!, pixels!!.size, sample)
         colorTab = nq.process()
 
         for (i in 0 until 256) {

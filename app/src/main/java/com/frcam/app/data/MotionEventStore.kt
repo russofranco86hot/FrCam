@@ -67,6 +67,8 @@ object MotionEventStore {
     private const val INDEX_FILE = "events_index.json"
     /** Tope global de eventos guardados; al superarlo se borran los más viejos (y su JPEG/GIF). */
     private const val MAX_EVENTS = 500
+    /** Tope de GIFs guardados (pesan más que el JPEG): los eventos más viejos conservan solo la foto. */
+    private const val MAX_GIFS = 80
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -144,6 +146,19 @@ object MotionEventStore {
             val jpegFile = File(camDir, fileName)
             jpegFile.writeBytes(jpeg)
 
+            // Copiar el GIF del momento junto al evento, para que sobreviva a la limpieza de caché
+            // y se pueda "reproducir" aunque el original en cacheDir ya se haya borrado.
+            val persistentGif = gifPath?.let { gp ->
+                val src = File(gp)
+                if (src.exists()) {
+                    runCatching {
+                        val dst = File(camDir, jpegFile.nameWithoutExtension + ".gif")
+                        src.copyTo(dst, overwrite = true)
+                        dst.absolutePath
+                    }.getOrNull()
+                } else null
+            }
+
             val event = StoredMotionEvent(
                 id = "evt_${cameraId}_${timestampMs}_${jpegFile.name.hashCode()}",
                 cameraId = cameraId,
@@ -153,14 +168,14 @@ object MotionEventStore {
                 aiLabel = aiLabel,
                 motionScorePercent = motionScorePercent,
                 snapshotPath = jpegFile.absolutePath,
-                gifPath = gifPath,
+                gifPath = persistentGif,
                 source = source
             )
 
             synchronized(lock) {
                 if (!loaded) loadFromDisk()
                 val updated = (listOf(event) + _events.value).sortedByDescending { it.timestampMs }
-                val pruned = pruneLocked(updated)
+                val pruned = trimGifsLocked(pruneLocked(updated))
                 _events.value = pruned
                 persistIndexLocked(ctx, pruned)
             }
@@ -175,7 +190,7 @@ object MotionEventStore {
         val ctx = context.applicationContext
         synchronized(lock) {
             val event = _events.value.firstOrNull { it.id == eventId } ?: return
-            runCatching { File(event.snapshotPath).delete() }
+            deleteFilesOf(event)
             val remaining = _events.value.filterNot { it.id == eventId }
             _events.value = remaining
             persistIndexLocked(ctx, remaining)
@@ -186,7 +201,7 @@ object MotionEventStore {
         val ctx = context.applicationContext
         synchronized(lock) {
             val (toRemove, keep) = _events.value.partition { it.cameraId == cameraId }
-            toRemove.forEach { runCatching { File(it.snapshotPath).delete() } }
+            toRemove.forEach { deleteFilesOf(it) }
             _events.value = keep
             persistIndexLocked(ctx, keep)
         }
@@ -195,10 +210,15 @@ object MotionEventStore {
     fun clearAll(context: Context) {
         val ctx = context.applicationContext
         synchronized(lock) {
-            _events.value.forEach { runCatching { File(it.snapshotPath).delete() } }
+            _events.value.forEach { deleteFilesOf(it) }
             _events.value = emptyList()
             persistIndexLocked(ctx, emptyList())
         }
+    }
+
+    private fun deleteFilesOf(event: StoredMotionEvent) {
+        runCatching { File(event.snapshotPath).delete() }
+        event.gifPath?.let { runCatching { File(it).delete() } }
     }
 
     /** Decodifica el JPEG de un evento con submuestreo para miniatura (barato en memoria). */
@@ -214,8 +234,26 @@ object MotionEventStore {
     private fun pruneLocked(list: List<StoredMotionEvent>): List<StoredMotionEvent> {
         if (list.size <= MAX_EVENTS) return list
         val keep = list.take(MAX_EVENTS)
-        list.drop(MAX_EVENTS).forEach { runCatching { File(it.snapshotPath).delete() } }
+        list.drop(MAX_EVENTS).forEach { deleteFilesOf(it) }
         return keep
+    }
+
+    /** Conserva el GIF solo para los [MAX_GIFS] eventos más recientes; el resto queda con su foto. */
+    private fun trimGifsLocked(list: List<StoredMotionEvent>): List<StoredMotionEvent> {
+        var gifCount = 0
+        return list.map { e ->
+            if (e.gifPath == null) {
+                e
+            } else {
+                gifCount++
+                if (gifCount <= MAX_GIFS) {
+                    e
+                } else {
+                    runCatching { File(e.gifPath).delete() }
+                    e.copy(gifPath = null)
+                }
+            }
+        }
     }
 
     private fun persistIndexLocked(context: Context, list: List<StoredMotionEvent>) {

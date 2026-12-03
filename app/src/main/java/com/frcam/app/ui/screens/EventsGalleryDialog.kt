@@ -1,6 +1,10 @@
 package com.frcam.app.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.os.Build
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,6 +20,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import com.frcam.app.ai.AiCategory
 import com.frcam.app.backup.TelegramBackupEngine
@@ -272,6 +278,22 @@ private fun EventRow(
                 } else {
                     Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFF475569), modifier = Modifier.size(24.dp))
                 }
+                // Marca ▶ si el evento tiene GIF animado: tocar la miniatura lo reproduce.
+                if (event.gifPath != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(3.dp)
+                            .background(Color(0x99000000), RoundedCornerShape(50))
+                    ) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "Tiene GIF",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -321,9 +343,15 @@ private fun EventRow(
 
 @Composable
 private fun EventImageViewer(event: StoredMotionEvent, onDismiss: () -> Unit) {
+    // ¿Hay GIF animado reproducible? (Android 9+ puede animar GIF con ImageDecoder).
+    val gifFile = remember(event.gifPath) {
+        event.gifPath?.let { File(it) }?.takeIf { it.exists() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P }
+    }
     var full by remember(event.snapshotPath) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(event.snapshotPath) {
-        full = withContext(Dispatchers.IO) { MotionEventStore.decodeThumbnail(event.snapshotPath, sampleSize = 1) }
+    LaunchedEffect(event.snapshotPath, gifFile) {
+        if (gifFile == null) {
+            full = withContext(Dispatchers.IO) { MotionEventStore.decodeThumbnail(event.snapshotPath, sampleSize = 1) }
+        }
     }
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -334,26 +362,51 @@ private fun EventImageViewer(event: StoredMotionEvent, onDismiss: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(event.cameraName, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
-                        Text("${event.formattedDate} · ${event.formattedTime}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        Text(
+                            "${event.formattedDate} · ${event.formattedTime}${if (gifFile != null) " · ▶ GIF" else ""}",
+                            fontSize = 11.sp,
+                            color = Color(0xFF94A3B8)
+                        )
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color.White)
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                val f = full
-                if (f != null) {
-                    Image(
-                        bitmap = f.asImageBitmap(),
-                        contentDescription = "Captura completa",
+                if (gifFile != null) {
+                    // Reproduce el GIF del momento con ImageDecoder / AnimatedImageDrawable.
+                    AndroidView(
+                        factory = { ctx ->
+                            ImageView(ctx).apply {
+                                adjustViewBounds = true
+                                runCatching {
+                                    // createSource(File) recién existe en API 31; el de ByteBuffer anda desde API 28.
+                                    val src = ImageDecoder.createSource(java.nio.ByteBuffer.wrap(gifFile.readBytes()))
+                                    val drawable = ImageDecoder.decodeDrawable(src)
+                                    setImageDrawable(drawable)
+                                    (drawable as? AnimatedImageDrawable)?.start()
+                                }
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Fit
+                            .clip(RoundedCornerShape(8.dp))
                     )
                 } else {
-                    Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                    val f = full
+                    if (f != null) {
+                        Image(
+                            bitmap = f.asImageBitmap(),
+                            contentDescription = "Captura completa",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Fit
+                        )
+                    } else {
+                        Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
             }

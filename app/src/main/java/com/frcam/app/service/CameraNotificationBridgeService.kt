@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
@@ -274,17 +276,20 @@ class CameraNotificationBridgeService : NotificationListenerService() {
                     } catch (e: Exception) {
                         Log.w(TAG, "No se pudo mostrar la notificación push desde el puente: ${e.message}")
                     }
-                } else if (bestBitmap != null && !bestBitmap.isRecycled) {
-                    // El push está apagado para esta cámara, o no pudimos identificar a cuál pertenece:
-                    // igual guardamos la captura en la Galería de Eventos para que quede el historial.
+                } else {
+                    // El push está apagado, o no pudimos identificar la cámara, o la notificación de la
+                    // app oficial era solo texto (sin foto). Igual dejamos constancia en la Galería con
+                    // la etiqueta "Puente": si hay foto la usamos; si no, generamos una placa con el texto.
                     try {
+                        val hasImage = bestBitmap != null && !bestBitmap.isRecycled
+                        val galleryBitmap = if (hasImage) bestBitmap!! else makeBridgePlaceholder(displayCamName, sourceAppName, detailText.ifBlank { title }, timeStr)
                         MotionEventStore.record(
                             context = applicationContext,
                             cameraId = matchedCamera?.id ?: "bridge_${brand?.name ?: "cam"}",
                             cameraName = displayCamName,
                             timestampMs = now,
-                            snapshotJpeg = jpegBytes,
-                            snapshotBitmap = bestBitmap,
+                            snapshotJpeg = if (hasImage) jpegBytes else null,
+                            snapshotBitmap = galleryBitmap,
                             aiCategory = "GENERAL",
                             aiLabel = "📡 ${sourceAppName}",
                             motionScorePercent = 0f,
@@ -303,6 +308,24 @@ class CameraNotificationBridgeService : NotificationListenerService() {
                 Log.w(TAG, "Error procesando alerta nativa de $sourceAppName", e)
             }
         }
+    }
+
+    /** Placa simple para eventos del puente que llegan solo como texto (sin foto adjunta). */
+    private fun makeBridgePlaceholder(cameraName: String, sourceApp: String, detail: String, timeStr: String): Bitmap {
+        val w = 480
+        val h = 270
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.parseColor("#0F172A"))
+        val accent = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#34D399"); textSize = 22f }
+        val title = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 30f; isFakeBoldText = true }
+        val sub = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#94A3B8"); textSize = 20f }
+        canvas.drawText("Puente - $sourceApp", 24f, 54f, accent)
+        canvas.drawText(cameraName.take(26), 24f, 118f, title)
+        canvas.drawText(timeStr, 24f, 156f, sub)
+        canvas.drawText(detail.replace("\n", " ").take(44), 24f, 196f, sub)
+        canvas.drawText("Alerta de la app oficial (sin foto adjunta)", 24f, 232f, sub)
+        return bmp
     }
 
     private fun matchCamera(
