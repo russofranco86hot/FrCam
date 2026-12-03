@@ -105,6 +105,9 @@ object AppSettings {
         private set
     var nativePushBridgeEnabled by mutableStateOf(false)
         private set
+    /** Nombres de apps oficiales (ej. "V380 Pro", "Ring") cuyas alertas el Modo Puente debe IGNORAR. */
+    var bridgeDisabledSources by mutableStateOf<Set<String>>(emptySet())
+        private set
     var backgroundPollIntervalSec by mutableIntStateOf(20)
         private set
     var surveillanceOnlyWhenCharging by mutableStateOf(false)
@@ -140,6 +143,12 @@ object AppSettings {
 
         backgroundSurveillanceEnabled = prefs.getBoolean("bg_surveillance_enabled", true)
         nativePushBridgeEnabled = prefs.getBoolean("native_push_bridge_enabled", false)
+        bridgeDisabledSources = prefs.getString("bridge_disabled_sources", "")
+            .orEmpty()
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
         backgroundPollIntervalSec = prefs.getInt("bg_poll_interval_sec", 20).coerceIn(10, 120)
         surveillanceOnlyWhenCharging = prefs.getBoolean("surv_only_when_charging", false)
         surveillanceScheduleEnabled = prefs.getBoolean("surv_schedule_enabled", false)
@@ -186,6 +195,18 @@ object AppSettings {
         nativePushBridgeEnabled = enabled
         prefs.edit().putBoolean("native_push_bridge_enabled", enabled).apply()
     }
+
+    /** Activa/desactiva, para una app oficial puntual (ej. "V380 Pro", "Ring"), el reenvío del Modo Puente. */
+    fun setBridgeSourceEnabled(source: String, enabled: Boolean) {
+        bridgeDisabledSources = if (enabled) {
+            bridgeDisabledSources - source
+        } else {
+            bridgeDisabledSources + source
+        }
+        prefs.edit().putString("bridge_disabled_sources", bridgeDisabledSources.joinToString(",")).apply()
+    }
+
+    fun isBridgeSourceEnabled(source: String): Boolean = source !in bridgeDisabledSources
 
     fun updateBackgroundPollIntervalSec(seconds: Int) {
         backgroundPollIntervalSec = seconds.coerceIn(10, 120)

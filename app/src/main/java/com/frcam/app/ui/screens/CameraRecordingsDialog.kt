@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -298,12 +299,69 @@ private fun RecordingEventCard(
     onPlay: () -> Unit,
     onSendTelegram: () -> Unit
 ) {
+    // Miniatura real para capturas locales (foto de la Galería de FrCam, JPEG/GIF en disco).
+    // Antes de esto solo se mostraba el nombre del archivo como texto.
+    val localPath = event.localFilePath
+    var thumb by remember(localPath) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val isImageFile = localPath != null && (
+        localPath.endsWith(".jpg", ignoreCase = true) ||
+            localPath.endsWith(".jpeg", ignoreCase = true) ||
+            localPath.endsWith(".png", ignoreCase = true) ||
+            localPath.endsWith(".gif", ignoreCase = true)
+        )
+    LaunchedEffect(localPath) {
+        if (localPath != null && isImageFile) {
+            thumb = withContext(Dispatchers.IO) {
+                try {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    BitmapFactory.decodeFile(localPath, opts)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = FrColors.card),
         shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.Top) {
+            if (isImageFile) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0F172A))
+                        .clickable(onClick = onPlay),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val t = thumb
+                    if (t != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = t.asImageBitmap(),
+                            contentDescription = "Miniatura del evento",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                        )
+                    } else {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFF475569), modifier = Modifier.size(22.dp))
+                    }
+                    if (localPath?.endsWith(".gif", ignoreCase = true) == true) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(3.dp)
+                                .background(Color(0x99000000), RoundedCornerShape(50))
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "GIF animado", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+            }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -392,6 +450,7 @@ private fun RecordingEventCard(
                     Text("A Telegram", fontSize = 11.sp)
                 }
             }
+        }
         }
     }
 }

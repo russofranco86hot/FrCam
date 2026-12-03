@@ -49,6 +49,12 @@ class CameraNotificationBridgeService : NotificationListenerService() {
         private const val TAG = "FrCamNotifBridge"
         private val lastForwardedMs = ConcurrentHashMap<String, Long>()
 
+        /** Nombres exactos que puede devolver [detectSourceBrand], para el listado de interruptores en Ajustes. */
+        val KNOWN_BRIDGE_SOURCES = listOf(
+            "V380 Pro", "Ring", "EZVIZ", "Hikvision", "TP-Link Tapo", "V720", "Eye4",
+            "Reolink", "Wyze", "eufy Security", "Amcrest", "Dahua/Imou", "Xiaomi Home"
+        )
+
         fun isNotificationAccessGranted(context: Context): Boolean {
             return try {
                 val enabled = Settings.Secure.getString(
@@ -151,6 +157,7 @@ class CameraNotificationBridgeService : NotificationListenerService() {
 
         val sourceInfo = detectSourceBrand(pkg) ?: return
         val (sourceAppName, brand) = sourceInfo
+        if (!AppSettings.isBridgeSourceEnabled(sourceAppName)) return
 
         val extras = notif.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()

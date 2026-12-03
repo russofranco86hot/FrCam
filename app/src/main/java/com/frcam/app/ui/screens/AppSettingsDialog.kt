@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
@@ -508,6 +509,40 @@ fun AppSettingsDialog(
                                 modifier = Modifier.height(30.dp)
                             ) {
                                 Text(if (hasNotifAccess) "Revisar" else "Activar Permiso", fontSize = 11.sp)
+                            }
+                        }
+
+                        if (nativeBridgeEnabled) {
+                            HorizontalDivider(color = Color(0xFF334155))
+                            Text(
+                                text = "Reenviar alertas de estas apps oficiales:",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = "Si una cámara no es tuya o no querés que el Puente la reenvíe (ej. tenés Ring instalado pero no es una cámara tuya), apagala acá.",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            com.frcam.app.service.CameraNotificationBridgeService.KNOWN_BRIDGE_SOURCES.forEach { source ->
+                                var sourceEnabled by remember(source) {
+                                    mutableStateOf(AppSettings.isBridgeSourceEnabled(source))
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(source, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    Switch(
+                                        checked = sourceEnabled,
+                                        onCheckedChange = {
+                                            sourceEnabled = it
+                                            AppSettings.setBridgeSourceEnabled(source, it)
+                                        },
+                                        modifier = Modifier.scale(0.75f)
+                                    )
+                                }
                             }
                         }
                     }
