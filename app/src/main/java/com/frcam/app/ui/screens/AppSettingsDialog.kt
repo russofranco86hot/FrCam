@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun AppSettingsDialog(
     cameras: List<CameraConfig> = emptyList(),
+    onUpdateCamera: (CameraConfig) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -542,6 +543,83 @@ fun AppSettingsDialog(
                                         },
                                         modifier = Modifier.scale(0.75f)
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // AVISO: causas reales de consumo de batería que el Modo Puente NO tapa.
+                // El Puente solo reemplaza la vigilancia por movimiento en 2º plano; la grabación
+                // continua por Franja Horaria es una función aparte que sigue grabando video sin
+                // parar (decodifica + codifica MP4) pase lo que pase con el Puente.
+                val scheduledCameras = cameras.filter { it.autoRecordMode == com.frcam.app.data.AutoRecordMode.SCHEDULE }
+                if (scheduledCameras.isNotEmpty() || (nativeBridgeEnabled && bgSurveillance)) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF451A03)),
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Esto va a seguir gastando batería", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFFBBF24))
+                            }
+
+                            if (scheduledCameras.isNotEmpty()) {
+                                Text(
+                                    text = "${scheduledCameras.size} cámara(s) tienen \"Grabación automática: Franja horaria\". Esa función es independiente del Modo Puente: graba video continuo (sin parar) durante ese horario, y por eso el sistema reporta alto consumo igual.",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFFDE68A)
+                                )
+                                scheduledCameras.forEach { cam ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("📹 ${cam.name}", fontSize = 11.sp, color = Color.White, modifier = Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = { onUpdateCamera(cam.copy(autoRecordMode = com.frcam.app.data.AutoRecordMode.OFF)) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("Apagar franja", fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                                if (scheduledCameras.size > 1) {
+                                    OutlinedButton(
+                                        onClick = { scheduledCameras.forEach { onUpdateCamera(it.copy(autoRecordMode = com.frcam.app.data.AutoRecordMode.OFF)) } },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(vertical = 4.dp)
+                                    ) {
+                                        Text("Apagar franja horaria en las ${scheduledCameras.size} cámaras", fontSize = 11.sp)
+                                    }
+                                }
+                                Text(
+                                    text = "Si igual querés grabar automáticamente, usá \"Al detectar movimiento\" en cada cámara (tres puntos › Grabación automática): graba mucho menos porque solo filma cuando hay movimiento real.",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFFFDE68A)
+                                )
+                            }
+
+                            if (nativeBridgeEnabled && bgSurveillance) {
+                                Text(
+                                    text = "⚠️ Además, \"Vigilancia propia en 2° plano\" está prendida junto al Modo Puente: eso vuelve a activar el sondeo pesado. Se recomienda dejar solo una de las dos.",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFFDE68A)
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        bgSurveillance = false
+                                        AppSettings.updateBackgroundSurveillance(false)
+                                        CameraSurveillanceService.stop(context)
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(vertical = 4.dp)
+                                ) {
+                                    Text("Apagar vigilancia en 2° plano", fontSize = 11.sp)
                                 }
                             }
                         }

@@ -518,6 +518,7 @@ class MainActivity : ComponentActivity() {
                 if (showSettingsDialog) {
                     AppSettingsDialog(
                         cameras = cameras,
+                        onUpdateCamera = { updatedCam -> viewModel.addOrUpdateCamera(updatedCam) },
                         onDismiss = { showSettingsDialog = false }
                     )
                 }
