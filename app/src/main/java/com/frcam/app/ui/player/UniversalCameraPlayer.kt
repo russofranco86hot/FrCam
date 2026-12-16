@@ -1008,6 +1008,16 @@ private fun V380HardwareStreamSurface(
         val bufferInfo = MediaCodec.BufferInfo()
         var ptsUs = 0L
 
+        // Reconexión automática y silenciosa: al cambiar de grilla a pantalla completa (o viceversa)
+        // la sesión anterior del mismo dispositivo V380 a veces tarda un instante en liberarse del
+        // lado de la cámara/relevo (acepta una sola sesión activa por vez), y el primer intento nuevo
+        // puede fallar con "Read timed out" aunque la cámara esté perfectamente disponible. En vez de
+        // obligar al usuario a tocar "Reintentar", reintentamos solos unas pocas veces con backoff
+        // antes de mostrar el error. Si llegamos a ver video (reachedLive), reseteamos el contador de
+        // intentos: un corte después de haber andado bien merece su propio cupo de reintentos.
+        var consecutiveFailedAttempts = 0
+        val maxAutoRetries = 3
+
         fun ensureDecoder(isH265: Boolean, width: Int, height: Int): MediaCodec? {
             if (codec != null && configuredIsH265 == isH265) return codec
             try {
@@ -1030,64 +1040,84 @@ private fun V380HardwareStreamSurface(
         }
 
         try {
-            val isOutsideHome = !NetworkCameraScanner.isSameLocalSubnet(camera.host)
-            val preferCloudRelay = camera.connectionMode == ConnectionMode.CLOUD_DEVICE_ID ||
-                (camera.connectionMode == ConnectionMode.HYBRID_AUTO && isOutsideHome)
+            while (isActive) {
+                var reachedLiveThisAttempt = false
+                var lastErrorMsg = "Error de conexión"
 
-            V380NativeProtocol.runLiveStreamSession(
-                cameraId = camera.id,
-                deviceIdStr = camera.deviceId,
-                hostIp = camera.host,
-                port = camera.rtspPort,
-                username = camera.username,
-                password = camera.password,
-                preferCloud = preferCloudRelay,
-                hdQuality = !useSubStream,
-                scope = this,
-                onStatus = { msg ->
-                    statusDetail = msg
-                },
-                onResolution = { w, h, isH265 ->
-                    val codecName = if (isH265) "H.265" else "H.264"
-                    onResolution("${w}x${h} ($codecName)")
-                },
-                onVideoNalFrame = { nalBytes, isH265 ->
-                    val dec = ensureDecoder(isH265, 1280, 720) ?: return@runLiveStreamSession
-                    try {
-                        val inIndex = dec.dequeueInputBuffer(15_000L)
-                        if (inIndex >= 0) {
-                            val inputBuffer = dec.getInputBuffer(inIndex)
-                            if (inputBuffer != null) {
-                                inputBuffer.clear()
-                                inputBuffer.put(nalBytes, 0, nalBytes.size.coerceAtMost(inputBuffer.capacity()))
-                                ptsUs += 40_000L
-                                dec.queueInputBuffer(inIndex, 0, nalBytes.size.coerceAtMost(inputBuffer.capacity()), ptsUs, 0)
-                            }
-                        }
+                val isOutsideHome = !NetworkCameraScanner.isSameLocalSubnet(camera.host)
+                val preferCloudRelay = camera.connectionMode == ConnectionMode.CLOUD_DEVICE_ID ||
+                    (camera.connectionMode == ConnectionMode.HYBRID_AUTO && isOutsideHome)
 
-                        var outIndex = dec.dequeueOutputBuffer(bufferInfo, 10_000L)
-                        while (outIndex >= 0) {
-                            dec.releaseOutputBuffer(outIndex, true)
-                            if (streamState != StreamState.LIVE) {
-                                streamState = StreamState.LIVE
+                V380NativeProtocol.runLiveStreamSession(
+                    cameraId = camera.id,
+                    deviceIdStr = camera.deviceId,
+                    hostIp = camera.host,
+                    port = camera.rtspPort,
+                    username = camera.username,
+                    password = camera.password,
+                    preferCloud = preferCloudRelay,
+                    hdQuality = !useSubStream,
+                    scope = this,
+                    onStatus = { msg ->
+                        statusDetail = msg
+                    },
+                    onResolution = { w, h, isH265 ->
+                        reachedLiveThisAttempt = true
+                        consecutiveFailedAttempts = 0
+                        val codecName = if (isH265) "H.265" else "H.264"
+                        onResolution("${w}x${h} ($codecName)")
+                    },
+                    onVideoNalFrame = { nalBytes, isH265 ->
+                        val dec = ensureDecoder(isH265, 1280, 720) ?: return@runLiveStreamSession
+                        try {
+                            val inIndex = dec.dequeueInputBuffer(15_000L)
+                            if (inIndex >= 0) {
+                                val inputBuffer = dec.getInputBuffer(inIndex)
+                                if (inputBuffer != null) {
+                                    inputBuffer.clear()
+                                    inputBuffer.put(nalBytes, 0, nalBytes.size.coerceAtMost(inputBuffer.capacity()))
+                                    ptsUs += 40_000L
+                                    dec.queueInputBuffer(inIndex, 0, nalBytes.size.coerceAtMost(inputBuffer.capacity()), ptsUs, 0)
+                                }
                             }
-                            outIndex = dec.dequeueOutputBuffer(bufferInfo, 0L)
+
+                            var outIndex = dec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                            while (outIndex >= 0) {
+                                dec.releaseOutputBuffer(outIndex, true)
+                                if (streamState != StreamState.LIVE) {
+                                    streamState = StreamState.LIVE
+                                }
+                                outIndex = dec.dequeueOutputBuffer(bufferInfo, 0L)
+                            }
+                        } catch (_: Exception) {
                         }
-                    } catch (_: Exception) {
+                    },
+                    onAudioPacket = { audioBytes, packetType ->
+                        // 0x1A = V380 Pro PCMA (G.711 A-law descifrado AES-ECB); 0x16 = V380 legacy IMA-ADPCM
+                        val pcmTap: ((ShortArray) -> Unit)? = if (captureHandle.recordAudioActive) {
+                            { pcm -> captureHandle.offerAudioPcm(pcm) }
+                        } else null
+                        audioPlayer.playV380AudioFrame(audioBytes, packetType, onDecodedPcm = pcmTap)
+                    },
+                    onError = { errMsg ->
+                        lastErrorMsg = errMsg
                     }
-                },
-                onAudioPacket = { audioBytes, packetType ->
-                    // 0x1A = V380 Pro PCMA (G.711 A-law descifrado AES-ECB); 0x16 = V380 legacy IMA-ADPCM
-                    val pcmTap: ((ShortArray) -> Unit)? = if (captureHandle.recordAudioActive) {
-                        { pcm -> captureHandle.offerAudioPcm(pcm) }
-                    } else null
-                    audioPlayer.playV380AudioFrame(audioBytes, packetType, onDecodedPcm = pcmTap)
-                },
-                onError = { errMsg ->
+                )
+
+                if (!isActive) break
+
+                if (consecutiveFailedAttempts < maxAutoRetries) {
+                    // Reintento silencioso: no tocamos streamState (sigue en CONNECTING o LIVE-recién-cortado)
+                    // para no parpadear a pantalla de error si se va a recuperar solo en 1-2 segundos.
+                    consecutiveFailedAttempts++
+                    statusDetail = "Reconectando con la cámara V380 (intento $consecutiveFailedAttempts)..."
+                    delay((900L * consecutiveFailedAttempts).coerceAtMost(3000L))
+                } else {
                     streamState = StreamState.ERROR
-                    statusDetail = errMsg
+                    statusDetail = lastErrorMsg
+                    break
                 }
-            )
+            }
         } finally {
             try {
                 codec?.stop()
