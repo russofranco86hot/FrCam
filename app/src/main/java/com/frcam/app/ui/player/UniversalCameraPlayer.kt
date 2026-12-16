@@ -1017,6 +1017,14 @@ private fun V380HardwareStreamSurface(
         // intentos: un corte después de haber andado bien merece su propio cupo de reintentos.
         var consecutiveFailedAttempts = 0
         val maxAutoRetries = 3
+        // Si el stream pedido (normalmente HD en pantalla completa) nunca llega a verse después de
+        // agotar los reintentos, algunas cámaras V380 (sobre todo por relevo en la nube, que a veces
+        // solo banca la calidad liviana) jamás van a responder a esa calidad puntual, aunque la cámara
+        // esté online y la grilla (que pide la calidad liviana) ande perfecto. En vez de insistir para
+        // siempre con un stream que esa cámara no entrega, degradamos UNA vez a calidad liviana con su
+        // propio cupo de reintentos: mejor ver video en baja que un cartel de error.
+        var effectiveUseSubStream = useSubStream
+        var didDowngrade = false
 
         fun ensureDecoder(isH265: Boolean, width: Int, height: Int): MediaCodec? {
             if (codec != null && configuredIsH265 == isH265) return codec
@@ -1056,7 +1064,7 @@ private fun V380HardwareStreamSurface(
                     username = camera.username,
                     password = camera.password,
                     preferCloud = preferCloudRelay,
-                    hdQuality = !useSubStream,
+                    hdQuality = !effectiveUseSubStream,
                     scope = this,
                     onStatus = { msg ->
                         statusDetail = msg
@@ -1065,7 +1073,8 @@ private fun V380HardwareStreamSurface(
                         reachedLiveThisAttempt = true
                         consecutiveFailedAttempts = 0
                         val codecName = if (isH265) "H.265" else "H.264"
-                        onResolution("${w}x${h} ($codecName)")
+                        val downgradeNote = if (didDowngrade) " · Calidad reducida (HD no disponible)" else ""
+                        onResolution("${w}x${h} ($codecName)$downgradeNote")
                     },
                     onVideoNalFrame = { nalBytes, isH265 ->
                         val dec = ensureDecoder(isH265, 1280, 720) ?: return@runLiveStreamSession
@@ -1112,9 +1121,23 @@ private fun V380HardwareStreamSurface(
                     consecutiveFailedAttempts++
                     statusDetail = "Reconectando con la cámara V380 (intento $consecutiveFailedAttempts)..."
                     delay((900L * consecutiveFailedAttempts).coerceAtMost(3000L))
+                } else if (!effectiveUseSubStream && !didDowngrade) {
+                    // Se agotaron los reintentos pidiendo HD sin ver un solo cuadro: esta cámara
+                    // (vía relevo en la nube, lo más común) no está entregando esa calidad. Bajar a
+                    // la calidad liviana (la misma que ya funciona en la grilla) con su propio cupo
+                    // de reintentos, en vez de rendirse con un cartel de error.
+                    didDowngrade = true
+                    effectiveUseSubStream = true
+                    consecutiveFailedAttempts = 0
+                    statusDetail = "La calidad HD no respondió; probando calidad reducida..."
+                    delay(500L)
                 } else {
                     streamState = StreamState.ERROR
-                    statusDetail = lastErrorMsg
+                    statusDetail = if (didDowngrade) {
+                        "$lastErrorMsg (tampoco respondió en calidad reducida)"
+                    } else {
+                        lastErrorMsg
+                    }
                     break
                 }
             }
